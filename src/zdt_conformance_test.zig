@@ -93,7 +93,7 @@ fn loadZdt(db: *Database, text: []const u8) !ZonedDateTime {
     const dt = try parseDateTimeText(text[0..at]);
     const zone_name = text[at + 1 ..];
     const zone = try db.get(testing.allocator, testing.io, zone_name);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     return ZonedDateTime.fromDateTime(dt, zone, .compatible);
 }
 
@@ -125,7 +125,7 @@ test "ZonedDateTime arithmetic vectors" {
         try testing.expectEqualStrings(expected_kind, kind);
 
         var input = try loadZdt(&db, input_text);
-        defer input.deinit();
+        defer input.deinit(testing.allocator);
 
         if (mem.eql(u8, op, "add_span") or mem.eql(u8, op, "sub_span")) {
             const span = try parseSpanText(operand);
@@ -157,7 +157,7 @@ test "ZonedDateTime arithmetic vectors" {
             );
         } else if (mem.eql(u8, op, "until") or mem.eql(u8, op, "since")) {
             var other = try loadZdt(&db, operand);
-            defer other.deinit();
+            defer other.deinit(testing.allocator);
             const largest = try parseUnit(largest_text);
             const result = if (mem.eql(u8, op, "until"))
                 input.until(other, largest)
@@ -170,7 +170,7 @@ test "ZonedDateTime arithmetic vectors" {
             }
         } else if (mem.eql(u8, op, "duration_until") or mem.eql(u8, op, "duration_since")) {
             var other = try loadZdt(&db, operand);
-            defer other.deinit();
+            defer other.deinit(testing.allocator);
             const result = if (mem.eql(u8, op, "duration_until"))
                 input.durationUntil(other)
             else
@@ -212,7 +212,7 @@ fn expectZdt(
         return;
     }
     var got = try result;
-    defer got.deinit();
+    defer got.deinit(testing.allocator);
     try testing.expectEqual(try parseNumber(i64, exp_seconds), got.timestamp.seconds);
     try testing.expectEqual(try parseNumber(i32, exp_nanos), got.timestamp.nanoseconds);
     try testing.expectEqual(try parseNumber(i32, exp_offset), got.offset.seconds);

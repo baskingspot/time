@@ -25,7 +25,7 @@ pub fn benchmarkRfc9557Parse(b: *testingx.B) !void {
     // for every sample zone.
     for (sample_inputs) |sample| {
         var warm = try rfc9557.parseZonedDateTime(&db, b.allocator, b.io, sample, .{});
-        warm.deinit();
+        warm.deinit(b.allocator);
     }
     var sink: i64 = 0;
     defer b.keepAlive(sink);
@@ -33,7 +33,7 @@ pub fn benchmarkRfc9557Parse(b: *testingx.B) !void {
     while (try b.loop()) : (i +%= 1) {
         const text = b.blackBox(&sample_inputs[i % sample_inputs.len]);
         var zdt = try rfc9557.parseZonedDateTime(&db, b.allocator, b.io, text.*, .{});
-        defer zdt.deinit();
+        defer zdt.deinit(b.allocator);
         sink +%= zdt.timestamp.seconds +% zdt.offset.seconds;
     }
 }
@@ -50,7 +50,7 @@ pub fn benchmarkRfc9557Print(b: *testingx.B) !void {
         "2024-06-15T12:34:56.123456789-04:00[America/New_York]",
         .{},
     );
-    defer zdt.deinit();
+    defer zdt.deinit(b.allocator);
     var buffer: [128]u8 = undefined;
     var sink: u32 = 0;
     defer b.keepAlive(sink);

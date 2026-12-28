@@ -11,7 +11,6 @@ const Posix = @import("Posix.zig");
 
 const ZoneInfo = @This();
 
-allocator: Allocator,
 refs: atomic.Value(u32),
 name_buf: ?[]u8,
 version: u8,
@@ -42,7 +41,6 @@ pub const LocalTimeType = struct {
 pub fn create(gpa: Allocator) !*ZoneInfo {
     const info = try gpa.create(ZoneInfo);
     info.* = .{
-        .allocator = gpa,
         .refs = .init(1),
         .name_buf = null,
         .version = 0,
@@ -62,14 +60,13 @@ pub fn retain(self: *ZoneInfo) void {
     _ = self.refs.fetchAdd(1, .monotonic);
 }
 
-pub fn release(self: *ZoneInfo) void {
+pub fn release(self: *ZoneInfo, gpa: Allocator) void {
     if (self.refs.fetchSub(1, .acq_rel) == 1) {
-        self.destroy();
+        self.destroy(gpa);
     }
 }
 
-fn destroy(self: *ZoneInfo) void {
-    const gpa = self.allocator;
+fn destroy(self: *ZoneInfo, gpa: Allocator) void {
     if (self.name_buf) |buf| gpa.free(buf);
     gpa.free(self.transitions);
     gpa.free(self.transition_types);

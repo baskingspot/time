@@ -37,14 +37,12 @@ const Kind = union(enum) {
 kind: Kind,
 
 /// The UTC zone. This does not allocate.
-pub fn utc(gpa: Allocator) TimeZone {
-    _ = gpa;
+pub fn utc() TimeZone {
     return .{ .kind = .{ .fixed = Offset.utc } };
 }
 
 /// A zone with a constant offset. This does not allocate.
-pub fn fixed(gpa: Allocator, offset: Offset) TimeZone {
-    _ = gpa;
+pub fn fixed(offset: Offset) TimeZone {
     return .{ .kind = .{ .fixed = offset } };
 }
 
@@ -52,7 +50,7 @@ pub fn fixed(gpa: Allocator, offset: Offset) TimeZone {
 pub fn fromPosix(gpa: Allocator, rule: []const u8) !TimeZone {
     const parsed: Posix = try .parse(rule);
     const info = try ZoneInfo.create(gpa);
-    errdefer info.release();
+    errdefer info.release(gpa);
     info.posix = parsed;
     info.version = 0;
     info.transitions = try gpa.alloc(i64, 1);
@@ -103,9 +101,9 @@ pub fn clone(self: TimeZone) TimeZone {
 }
 
 /// Drops one owner, freeing the zone when the last owner is gone.
-pub fn deinit(self: TimeZone) void {
+pub fn deinit(self: TimeZone, gpa: Allocator) void {
     switch (self.kind) {
-        .zone => |info| info.release(),
+        .zone => |info| info.release(gpa),
         .fixed => {},
     }
 }
@@ -273,7 +271,7 @@ const testing = std.testing;
 test "pre-first-transition LMT" {
     const bytes = @embedFile("../fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const ts: Timestamp = try .fromSeconds(-3786807838);
     const info = zone.toOffsetInfo(ts);
     try testing.expectEqual(@as(i32, -17762), info.offset.seconds);
@@ -287,7 +285,7 @@ test "pre-first-transition LMT" {
 test "honolulu gap at the last transition" {
     const bytes = @embedFile("../fixtures/tzif/pacific-honolulu.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const dt: DateTime = try .init(1947, 6, 8, 2, 15, 0, 0);
     const amb = zone.toAmbiguousTimestamp(dt);
     try testing.expect(amb.offset == .gap);
@@ -301,10 +299,10 @@ test "honolulu gap at the last transition" {
 
 test "fixed and utc handles" {
     const offset: Offset = try .init(-5 * 3600);
-    const fixed_zone: TimeZone = .fixed(testing.allocator, offset);
+    const fixed_zone: TimeZone = .fixed(offset);
     const fixed_clone = fixed_zone.clone();
-    defer fixed_clone.deinit();
-    defer fixed_zone.deinit();
+    defer fixed_clone.deinit(testing.allocator);
+    defer fixed_zone.deinit(testing.allocator);
     try testing.expect(fixed_zone.name() == null);
     const ts: Timestamp = try .fromSeconds(0);
     try testing.expectEqual(@as(i32, -18000), fixed_zone.toOffset(ts).seconds);
@@ -321,25 +319,25 @@ test "fixed and utc handles" {
     try testing.expect(amb.offset == .unambiguous);
     try testing.expectEqual(@as(i32, -18000), amb.offset.unambiguous.seconds);
 
-    const utc_zone: TimeZone = .utc(testing.allocator);
-    defer utc_zone.deinit();
+    const utc_zone: TimeZone = .utc();
+    defer utc_zone.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, 0), utc_zone.toOffset(ts).seconds);
 
     const max_dt: DateTime = .{
         .date = .{ .year = 9999, .month = 12, .day = 31 },
         .time = .{ .hour = 23, .minute = 59, .second = 59, .nanosecond = 999_999_999 },
     };
-    const min_zone: TimeZone = .fixed(testing.allocator, Offset.min);
-    defer min_zone.deinit();
+    const min_zone: TimeZone = .fixed(Offset.min);
+    defer min_zone.deinit(testing.allocator);
     try testing.expectError(error.OutOfRange, min_zone.toTimestamp(max_dt, .compatible));
 }
 
 test "posix zone handle" {
     const zone: TimeZone = try .fromPosix(testing.allocator, "EST5EDT,M3.2.0,M11.1.0");
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     try testing.expect(zone.name() == null);
     const zone_clone = zone.clone();
-    defer zone_clone.deinit();
+    defer zone_clone.deinit(testing.allocator);
     const gap_dt: DateTime = try .init(2024, 3, 10, 2, 30, 0, 0);
     const gap = zone.toAmbiguousTimestamp(gap_dt);
     try testing.expect(gap.offset == .gap);

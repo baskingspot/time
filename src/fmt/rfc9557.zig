@@ -61,13 +61,13 @@ pub fn parseZonedDateTime(
     var zone: TimeZone = undefined;
     var owned = false;
     switch (annotation) {
-        .offset => |offset| zone = .fixed(gpa, offset),
+        .offset => |offset| zone = .fixed(offset),
         .name => |name| {
             zone = try db.get(gpa, io, name);
             owned = true;
         },
     }
-    defer if (owned) zone.deinit();
+    defer if (owned) zone.deinit(gpa);
 
     const datetime = parts.datetime;
     if (parts.offset_unknown) {
@@ -372,7 +372,7 @@ test "RFC 9557 conformance vectors" {
         };
         if (mem.eql(u8, kind, "ok")) {
             var zdt = try parseZonedDateTime(&db, testing.allocator, testing.io, input, options);
-            defer zdt.deinit();
+            defer zdt.deinit(testing.allocator);
             const seconds = try fmt.parseInt(i64, seconds_text, 10);
             const nanos = try fmt.parseInt(i32, nanos_text, 10);
             const offset_seconds = try fmt.parseInt(i32, offset_text, 10);
@@ -404,7 +404,7 @@ test "RFC 9557 conformance vectors" {
                         printed,
                         .{},
                     );
-                    defer reparsed.deinit();
+                    defer reparsed.deinit(testing.allocator);
                     const want_seconds = zdt.timestamp.seconds;
                     const want_nanos = zdt.timestamp.nanoseconds;
                     const want_offset = zdt.offset.seconds;
@@ -442,7 +442,7 @@ test "print needs exactly the advertised buffer" {
         "2024-06-15T12:34:56.123-04:00[America/New_York]",
         .{},
     );
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     var big: [128]u8 = undefined;
     const printed = try printZonedDateTime(zdt, &big);
     try testing.expectEqualStrings(
@@ -471,7 +471,7 @@ test "fixed offset annotation prints its own offset twice" {
         "2024-06-15T12:00:00+05:30[+05:30]",
         .{},
     );
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     try testing.expect(zdt.zone.name() == null);
     var buf: [64]u8 = undefined;
     const printed = try printZonedDateTime(zdt, &buf);
@@ -480,11 +480,11 @@ test "fixed offset annotation prints its own offset twice" {
 
 test "print rejects offsets beyond RFC 9557's hour range" {
     const offset: Offset = try .init(24 * 3600);
-    const zone: TimeZone = .fixed(testing.allocator, offset);
-    defer zone.deinit();
+    const zone: TimeZone = .fixed(offset);
+    defer zone.deinit(testing.allocator);
     const ts: Timestamp = try .init(1_718_454_896, 0);
     var zdt: ZonedDateTime = .init(ts, zone);
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     var buf: [64]u8 = undefined;
     try testing.expectError(error.OutOfRange, printZonedDateTime(zdt, &buf));
 }

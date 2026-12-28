@@ -2,6 +2,8 @@
 
 const std = @import("std");
 const math = std.math;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
@@ -62,8 +64,8 @@ pub fn clone(self: ZonedDateTime) ZonedDateTime {
 }
 
 /// Releases the owned time zone handle.
-pub fn deinit(self: ZonedDateTime) void {
-    self.zone.deinit();
+pub fn deinit(self: ZonedDateTime, gpa: Allocator) void {
+    self.zone.deinit(gpa);
 }
 
 /// Returns the civil date.
@@ -228,7 +230,6 @@ pub fn until(
         return spanFromDuration(self.timestamp.until(other.timestamp), .hour);
     }
     var mid = try self.intermediateAt(end_date);
-    defer mid.deinit();
     const shifted = compareDateTime(mid.datetime, DateTime.fromParts(end_date, dt1.time)) != 0;
     const gap_masks = shifted and compareTime(other.datetime.time, dt1.time) == -sign;
     var correction: usize = 0;
@@ -238,9 +239,7 @@ pub fn until(
         if (!borrow_for_gap and against != -sign) break;
         const delta: i32 = -@as(i32, sign);
         end_date = try end_date.checkedAddDays(delta);
-        const next_mid = try self.intermediateAt(end_date);
-        mid.deinit();
-        mid = next_mid;
+        mid = try self.intermediateAt(end_date);
     }
     const remainder = mid.timestamp.until(other.timestamp);
     const time_span = try spanFromDuration(remainder, .hour);
@@ -268,18 +267,25 @@ pub fn since(
     return other.until(self, largest);
 }
 
+const Intermediate = struct {
+    timestamp: Timestamp,
+    datetime: DateTime,
+};
+
 fn intermediateAt(
     self: ZonedDateTime,
     target_date: Date,
-) !ZonedDateTime {
+) !Intermediate {
     const current = self.datetime.date;
     if (target_date.year == current.year and target_date.month == current.month and
         target_date.day == current.day)
     {
-        return self.clone();
+        return .{ .timestamp = self.timestamp, .datetime = self.datetime };
     }
     const dt: DateTime = .fromParts(target_date, self.datetime.time);
-    return self.atResolved(dt);
+    const ts = try compatibleTimestamp(self.zone, dt);
+    const offset = self.zone.toOffset(ts);
+    return .{ .timestamp = ts, .datetime = ts.toDateTime(offset) };
 }
 
 fn timePartDuration(span: Span) !SignedDuration {
@@ -342,14 +348,14 @@ pub fn endOfDay(self: ZonedDateTime) !ZonedDateTime {
 test "init and accessors" {
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
 
     const ts: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 7, 1, 12, 0, 0, 0),
         try Offset.init(-4 * 3600),
     );
     const zdt: ZonedDateTime = .init(ts, zone);
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     try testing.expectEqual(ts, zdt.timestamp);
     try testing.expectEqual(@as(i32, -4 * 3600), zdt.offset.seconds);
     try testing.expectEqual(@as(i16, 2024), zdt.date().year);
@@ -357,7 +363,7 @@ test "init and accessors" {
     try testing.expectEqual(Weekday.monday, zdt.weekday());
 
     const zdt_clone = zdt.clone();
-    defer zdt_clone.deinit();
+    defer zdt_clone.deinit(testing.allocator);
     try testing.expectEqual(zdt.datetime, zdt_clone.datetime);
     try testing.expectEqual(zdt.offset, zdt_clone.offset);
 }
@@ -365,18 +371,18 @@ test "init and accessors" {
 test "fromDateTime resolves gaps and folds" {
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
 
     const gap_dt: DateTime = try .init(2024, 3, 10, 2, 30, 0, 0);
     const compatible: ZonedDateTime = try .fromDateTime(gap_dt, zone, .compatible);
-    defer compatible.deinit();
+    defer compatible.deinit(testing.allocator);
     try testing.expectEqual(@as(i64, 1710055800), compatible.timestamp.seconds);
     try testing.expectEqual(@as(u8, 3), compatible.time().hour);
     try testing.expectEqual(@as(u8, 30), compatible.time().minute);
     try testing.expectEqual(@as(i32, -14400), compatible.offset.seconds);
 
     const earlier: ZonedDateTime = try .fromDateTime(gap_dt, zone, .earlier);
-    defer earlier.deinit();
+    defer earlier.deinit(testing.allocator);
     try testing.expectEqual(@as(i64, 1710052200), earlier.timestamp.seconds);
     try testing.expectEqual(@as(u8, 1), earlier.time().hour);
     try testing.expectEqual(@as(u8, 30), earlier.time().minute);
@@ -388,10 +394,10 @@ test "fromDateTime resolves gaps and folds" {
 
     const fold_dt: DateTime = try .init(2024, 11, 3, 1, 30, 0, 0);
     const earlier_fold: ZonedDateTime = try .fromDateTime(fold_dt, zone, .earlier);
-    defer earlier_fold.deinit();
+    defer earlier_fold.deinit(testing.allocator);
     try testing.expectEqual(@as(i64, 1730611800), earlier_fold.timestamp.seconds);
     const later_fold: ZonedDateTime = try .fromDateTime(fold_dt, zone, .later);
-    defer later_fold.deinit();
+    defer later_fold.deinit(testing.allocator);
     try testing.expectEqual(@as(i64, 1730615400), later_fold.timestamp.seconds);
     try testing.expectError(
         error.AmbiguousFold,
@@ -403,16 +409,16 @@ test "start and end of day across an ambiguous midnight" {
     // Pacific/Apia skipped 2011-12-30 entirely.
     const bytes = @embedFile("fixtures/tzif/pacific-apia-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const dst_dt: DateTime = try .init(2011, 12, 29, 12, 0, 0, 0);
     const zdt: ZonedDateTime = try .fromDateTime(dst_dt, zone, .compatible);
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     const start = try zdt.startOfDay();
-    defer start.deinit();
+    defer start.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 29), start.date().day);
     try testing.expectEqual(@as(u8, 0), start.time().hour);
     const end = try zdt.endOfDay();
-    defer end.deinit();
+    defer end.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 29), end.date().day);
     try testing.expectEqual(@as(u8, 23), end.time().hour);
     try testing.expectEqual(@as(u8, 59), end.time().minute);
@@ -423,23 +429,23 @@ test "start and end of day across an ambiguous midnight" {
 test "day steps keep wall time across DST" {
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     // 2024-03-09 is 24h before 2024-03-10 in NY, but the wall clock is the
     // same time on each date.
     const dt: DateTime = try .init(2024, 3, 10, 12, 0, 0, 0);
     const zdt: ZonedDateTime = try .fromDateTime(dt, zone, .compatible);
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     const next = try zdt.tomorrow();
-    defer next.deinit();
+    defer next.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 11), next.date().day);
     try testing.expectEqual(@as(u8, 12), next.time().hour);
     const prev = try zdt.yesterday();
-    defer prev.deinit();
+    defer prev.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 9), prev.date().day);
     try testing.expectEqual(@as(u8, 12), prev.time().hour);
     // The civil day from 2024-03-10 00:00 to 2024-03-11 00:00 is 23 hours.
     const day_start = try zdt.startOfDay();
-    defer day_start.deinit();
+    defer day_start.deinit(testing.allocator);
     const next_midnight = try zone.toTimestamp(
         try DateTime.init(2024, 3, 11, 0, 0, 0, 0),
         .compatible,
@@ -449,10 +455,10 @@ test "day steps keep wall time across DST" {
         next_midnight.seconds - day_start.timestamp.seconds,
     );
     const first = try zdt.firstOfMonth();
-    defer first.deinit();
+    defer first.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 1), first.date().day);
     const last = try zdt.lastOfMonth();
-    defer last.deinit();
+    defer last.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 31), last.date().day);
 }
 
@@ -461,22 +467,22 @@ test "start and end of day at a midnight gap" {
     // jumped from 00:00 to 01:00.
     const bytes = @embedFile("fixtures/tzif/america-sao-paulo.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const zdt: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2018, 11, 4, 12, 0, 0, 0),
         zone,
         .compatible,
     );
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -2 * 3600), zdt.offset.seconds);
     const start = try zdt.startOfDay();
-    defer start.deinit();
+    defer start.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 4), start.date().day);
     try testing.expectEqual(@as(u8, 1), start.time().hour);
     try testing.expectEqual(@as(u8, 0), start.time().minute);
     try testing.expectEqual(@as(i32, -2 * 3600), start.offset.seconds);
     const end = try zdt.endOfDay();
-    defer end.deinit();
+    defer end.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 4), end.date().day);
     try testing.expectEqual(@as(u8, 23), end.time().hour);
     try testing.expectEqual(@as(u8, 59), end.time().second);
@@ -487,14 +493,14 @@ test "withTimeZone keeps the instant" {
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const tokyo_bytes = @embedFile("fixtures/tzif/asia-tokyo.tzif");
     const ny: TimeZone = try .fromTzif(testing.allocator, ny_bytes);
-    defer ny.deinit();
+    defer ny.deinit(testing.allocator);
     const tokyo: TimeZone = try .fromTzif(testing.allocator, tokyo_bytes);
-    defer tokyo.deinit();
+    defer tokyo.deinit(testing.allocator);
     const ts: Timestamp = try .fromSeconds(1_719_792_000);
     const in_ny: ZonedDateTime = .init(ts, ny);
-    defer in_ny.deinit();
+    defer in_ny.deinit(testing.allocator);
     const in_tokyo = in_ny.withTimeZone(tokyo);
-    defer in_tokyo.deinit();
+    defer in_tokyo.deinit(testing.allocator);
     try testing.expectEqual(ts, in_tokyo.timestamp);
     try testing.expectEqual(@as(i32, 32400), in_tokyo.offset.seconds);
     try testing.expectEqual(@as(i16, 2024), in_tokyo.date().year);
@@ -503,18 +509,18 @@ test "withTimeZone keeps the instant" {
 test "add span keeps civil time across DST" {
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const start: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2024, 3, 10, 1, 30, 0, 0),
         zone,
         .compatible,
     );
-    defer start.deinit();
+    defer start.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -5 * 3600), start.offset.seconds);
 
     // One day is 23 hours across the spring transition.
     const by_day = try start.checkedAddSpan(.{ .days = 1 });
-    defer by_day.deinit();
+    defer by_day.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 11), by_day.date().day);
     try testing.expectEqual(@as(u8, 1), by_day.time().hour);
     try testing.expectEqual(@as(u8, 30), by_day.time().minute);
@@ -526,13 +532,13 @@ test "add span keeps civil time across DST" {
 
     // Twenty-four hours is a different thing.
     const by_hours = try start.checkedAddSpan(.{ .hours = 24 });
-    defer by_hours.deinit();
+    defer by_hours.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 11), by_hours.date().day);
     try testing.expectEqual(@as(u8, 2), by_hours.time().hour);
     try testing.expectEqual(@as(u8, 30), by_hours.time().minute);
 
     const back = try by_day.checkedSubSpan(.{ .days = 1 });
-    defer back.deinit();
+    defer back.deinit(testing.allocator);
     try testing.expectEqual(start.timestamp.seconds, back.timestamp.seconds);
     try testing.expectEqual(start.datetime.date.day, back.datetime.date.day);
 
@@ -542,9 +548,9 @@ test "add span keeps civil time across DST" {
         zone,
         .compatible,
     );
-    defer before_gap.deinit();
+    defer before_gap.deinit(testing.allocator);
     const into_gap = try before_gap.checkedAddSpan(.{ .days = 1 });
-    defer into_gap.deinit();
+    defer into_gap.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 10), into_gap.date().day);
     try testing.expectEqual(@as(u8, 3), into_gap.time().hour);
     try testing.expectEqual(@as(u8, 30), into_gap.time().minute);
@@ -552,7 +558,7 @@ test "add span keeps civil time across DST" {
 
     // Calendar plus time: resolve the civil addition, then add time.
     const combo = try start.checkedAddSpan(.{ .days = 1, .hours = 2 });
-    defer combo.deinit();
+    defer combo.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 11), combo.date().day);
     try testing.expectEqual(@as(u8, 3), combo.time().hour);
     try testing.expectEqual(@as(u8, 30), combo.time().minute);
@@ -564,9 +570,9 @@ test "add span keeps civil time across DST" {
         zone,
         .compatible,
     );
-    defer jan31.deinit();
+    defer jan31.deinit(testing.allocator);
     const feb = try jan31.checkedAddSpan(.{ .months = 1 });
-    defer feb.deinit();
+    defer feb.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 2), feb.date().month);
     try testing.expectEqual(@as(u8, 29), feb.date().day);
     try testing.expectEqual(@as(u8, 12), feb.time().hour);
@@ -575,13 +581,13 @@ test "add span keeps civil time across DST" {
 test "add duration and fold arithmetic" {
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const fold_dt: DateTime = try .init(2024, 11, 3, 1, 30, 0, 0);
     const earlier: ZonedDateTime = try .fromDateTime(fold_dt, zone, .earlier);
-    defer earlier.deinit();
+    defer earlier.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -4 * 3600), earlier.offset.seconds);
     const after_hour = try earlier.checkedAddDuration(try .init(3600, 0));
-    defer after_hour.deinit();
+    defer after_hour.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 1), after_hour.time().hour);
     try testing.expectEqual(@as(u8, 30), after_hour.time().minute);
     try testing.expectEqual(@as(i32, -5 * 3600), after_hour.offset.seconds);
@@ -596,9 +602,9 @@ test "add duration and fold arithmetic" {
         zone,
         .earlier,
     );
-    defer fold_day.deinit();
+    defer fold_day.deinit(testing.allocator);
     const next_day = try fold_day.checkedAddSpan(.{ .days = 1 });
-    defer next_day.deinit();
+    defer next_day.deinit(testing.allocator);
     try testing.expectEqual(@as(u8, 4), next_day.date().day);
     try testing.expectEqual(@as(i32, -5 * 3600), next_day.offset.seconds);
     try testing.expectEqual(
@@ -610,19 +616,19 @@ test "add duration and fold arithmetic" {
 test "zoned until and since" {
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const start: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2024, 3, 10, 0, 0, 0, 0),
         zone,
         .compatible,
     );
-    defer start.deinit();
+    defer start.deinit(testing.allocator);
     const end: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2024, 3, 11, 0, 0, 0, 0),
         zone,
         .compatible,
     );
-    defer end.deinit();
+    defer end.deinit(testing.allocator);
 
     const by_hour = try start.until(end, .hour);
     try testing.expectEqual(@as(i64, 23), by_hour.hours);
@@ -647,7 +653,7 @@ test "zoned until and since" {
         try Timestamp.fromSeconds(end.timestamp.seconds + 3663),
         zone,
     );
-    defer later.deinit();
+    defer later.deinit(testing.allocator);
     const span = try start.until(later, .hour);
     try testing.expectEqual(@as(i64, 24), span.hours);
     try testing.expectEqual(@as(i64, 1), span.minutes);
@@ -655,7 +661,7 @@ test "zoned until and since" {
 
     // Adding the span back reproduces the end instant.
     const recreated = try start.checkedAddSpan(by_day);
-    defer recreated.deinit();
+    defer recreated.deinit(testing.allocator);
     try testing.expectEqual(end.timestamp.seconds, recreated.timestamp.seconds);
 }
 
@@ -663,13 +669,13 @@ test "zoned until requires equivalent zones for calendar units" {
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const tokyo_bytes = @embedFile("fixtures/tzif/asia-tokyo.tzif");
     const ny: TimeZone = try .fromTzif(testing.allocator, ny_bytes);
-    defer ny.deinit();
+    defer ny.deinit(testing.allocator);
     const tokyo: TimeZone = try .fromTzif(testing.allocator, tokyo_bytes);
-    defer tokyo.deinit();
+    defer tokyo.deinit(testing.allocator);
     const a: ZonedDateTime = .init(try Timestamp.fromSeconds(1_704_067_200), ny);
-    defer a.deinit();
+    defer a.deinit(testing.allocator);
     const b: ZonedDateTime = .init(try Timestamp.fromSeconds(1_704_067_200 + 86_400), tokyo);
-    defer b.deinit();
+    defer b.deinit(testing.allocator);
     // Time units are exact and ignore the zone.
     const hours = try a.until(b, .hour);
     try testing.expectEqual(@as(i64, 24), hours.hours);
@@ -678,7 +684,7 @@ test "zoned until requires equivalent zones for calendar units" {
     try testing.expectError(error.DifferentTimeZones, a.until(b, .month));
     // Same handle is equivalent.
     const a_again = a.clone();
-    defer a_again.deinit();
+    defer a_again.deinit(testing.allocator);
     try testing.expectEqual(true, ny.equivalent(a_again.zone));
     const days = try a.until(a_again, .day);
     try testing.expect(days.isZero());
@@ -687,7 +693,7 @@ test "zoned until requires equivalent zones for calendar units" {
 test "until matches jiff across folds, gaps, and a skipped day" {
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const ny: TimeZone = try .fromTzif(testing.allocator, ny_bytes);
-    defer ny.deinit();
+    defer ny.deinit(testing.allocator);
 
     // 2024-11-01T01:50-04:00 to 2024-11-03T01:00-05:00.
     const a: ZonedDateTime = try .fromDateTime(
@@ -695,13 +701,13 @@ test "until matches jiff across folds, gaps, and a skipped day" {
         ny,
         .compatible,
     );
-    defer a.deinit();
+    defer a.deinit(testing.allocator);
     const b: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2024, 11, 3, 1, 0, 0, 0),
         ny,
         .later,
     );
-    defer b.deinit();
+    defer b.deinit(testing.allocator);
     const forward = try a.until(b, .day);
     try testing.expectEqual(@as(i64, 2), forward.days);
     try testing.expectEqual(@as(i64, 0), forward.hours);
@@ -711,10 +717,10 @@ test "until matches jiff across folds, gaps, and a skipped day" {
     try testing.expectEqual(@as(i64, -23), backward.hours);
     try testing.expectEqual(@as(i64, -10), backward.minutes);
     const recreated = try a.checkedAddSpan(forward);
-    defer recreated.deinit();
+    defer recreated.deinit(testing.allocator);
     try testing.expectEqual(b.timestamp.seconds, recreated.timestamp.seconds);
     const recreated_back = try b.checkedAddSpan(backward);
-    defer recreated_back.deinit();
+    defer recreated_back.deinit(testing.allocator);
     try testing.expectEqual(a.timestamp.seconds, recreated_back.timestamp.seconds);
 
     // 2024-11-03T01:50-05:00 (later fold) to 2024-11-04T01:00-05:00.
@@ -723,13 +729,13 @@ test "until matches jiff across folds, gaps, and a skipped day" {
         ny,
         .later,
     );
-    defer c.deinit();
+    defer c.deinit(testing.allocator);
     const d: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2024, 11, 4, 1, 0, 0, 0),
         ny,
         .compatible,
     );
-    defer d.deinit();
+    defer d.deinit(testing.allocator);
     const cd = try c.until(d, .day);
     try testing.expectEqual(@as(i64, 0), cd.days);
     try testing.expectEqual(@as(i64, 23), cd.hours);
@@ -738,7 +744,7 @@ test "until matches jiff across folds, gaps, and a skipped day" {
     try testing.expectEqual(@as(i64, -23), dc.hours);
     try testing.expectEqual(@as(i64, -10), dc.minutes);
     const cd_back = try c.checkedAddSpan(cd);
-    defer cd_back.deinit();
+    defer cd_back.deinit(testing.allocator);
     try testing.expectEqual(d.timestamp.seconds, cd_back.timestamp.seconds);
 
     // Spring: 2024-03-09T02:30-05:00 to 2024-03-10T03:00-04:00.
@@ -747,13 +753,13 @@ test "until matches jiff across folds, gaps, and a skipped day" {
         ny,
         .compatible,
     );
-    defer e.deinit();
+    defer e.deinit(testing.allocator);
     const f: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2024, 3, 10, 3, 0, 0, 0),
         ny,
         .compatible,
     );
-    defer f.deinit();
+    defer f.deinit(testing.allocator);
     const ef = try e.until(f, .day);
     try testing.expectEqual(@as(i64, 23), ef.hours);
     try testing.expectEqual(@as(i64, 30), ef.minutes);
@@ -761,28 +767,28 @@ test "until matches jiff across folds, gaps, and a skipped day" {
     try testing.expectEqual(@as(i64, -1), fe.days);
     try testing.expectEqual(@as(i64, -30), fe.minutes);
     const ef_back = try e.checkedAddSpan(ef);
-    defer ef_back.deinit();
+    defer ef_back.deinit(testing.allocator);
     try testing.expectEqual(f.timestamp.seconds, ef_back.timestamp.seconds);
     const fe_back = try f.checkedAddSpan(fe);
-    defer fe_back.deinit();
+    defer fe_back.deinit(testing.allocator);
     try testing.expectEqual(e.timestamp.seconds, fe_back.timestamp.seconds);
 
     // Apia skipped 2011-12-30: 2011-12-28T12:00-10:00 to 2011-12-31T11:00+14:00.
     const apia_bytes = @embedFile("fixtures/tzif/pacific-apia-2026f.tzif");
     const apia: TimeZone = try .fromTzif(testing.allocator, apia_bytes);
-    defer apia.deinit();
+    defer apia.deinit(testing.allocator);
     const g: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2011, 12, 28, 12, 0, 0, 0),
         apia,
         .compatible,
     );
-    defer g.deinit();
+    defer g.deinit(testing.allocator);
     const h: ZonedDateTime = try .fromDateTime(
         try DateTime.init(2011, 12, 31, 11, 0, 0, 0),
         apia,
         .compatible,
     );
-    defer h.deinit();
+    defer h.deinit(testing.allocator);
     const gh = try g.until(h, .day);
     try testing.expectEqual(@as(i64, 1), gh.days);
     try testing.expectEqual(@as(i64, 23), gh.hours);
@@ -790,9 +796,9 @@ test "until matches jiff across folds, gaps, and a skipped day" {
     try testing.expectEqual(@as(i64, -2), hg.days);
     try testing.expectEqual(@as(i64, -23), hg.hours);
     const gh_back = try g.checkedAddSpan(gh);
-    defer gh_back.deinit();
+    defer gh_back.deinit(testing.allocator);
     try testing.expectEqual(h.timestamp.seconds, gh_back.timestamp.seconds);
     const hg_back = try h.checkedAddSpan(hg);
-    defer hg_back.deinit();
+    defer hg_back.deinit(testing.allocator);
     try testing.expectEqual(g.timestamp.seconds, hg_back.timestamp.seconds);
 }

@@ -23,3 +23,4 @@ All notable changes to time are recorded here. The format follows
 - Civil date, weekday, leap-year, ISO week date, and timestamp time-of-day conversions use Ben Joffe's algorithms with the same public API and results.
 - Fallible functions infer their error sets, and the per-module error aliases are removed.
 - `tz.Database` is unmanaged and does not store an allocator or `Io`; its methods take them as arguments, and `fmt.rfc9557.parseZonedDateTime` takes them with the database.
+- `tz.TimeZone` and `ZonedDateTime` are unmanaged handles: `deinit` takes the allocator, and `TimeZone.utc` and `TimeZone.fixed` no longer take one.

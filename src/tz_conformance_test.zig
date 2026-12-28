@@ -153,7 +153,7 @@ fn civilEpochSeconds(dt: DateTime) i64 {
 test "every TZif fixture parses and answers edge lookups" {
     for (all_fixture_bytes) |bytes| {
         const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
-        defer zone.deinit();
+        defer zone.deinit(testing.allocator);
         _ = zone.toOffset(Timestamp.min);
         _ = zone.toOffset(Timestamp.max);
         _ = zone.toOffsetInfo(Timestamp.unix_epoch);
@@ -166,7 +166,7 @@ test "zone offset lookup vectors" {
     var lines = mem.splitScalar(u8, zone_offsets_fixture, '\n');
     var current_name: []const u8 = "";
     var current_zone: ?TimeZone = null;
-    defer if (current_zone) |zone| zone.deinit();
+    defer if (current_zone) |zone| zone.deinit(testing.allocator);
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
@@ -185,7 +185,7 @@ test "zone offset lookup vectors" {
         try testing.expect(fields.next() == null);
 
         if (!mem.eql(u8, zone_name, current_name)) {
-            if (current_zone) |zone| zone.deinit();
+            if (current_zone) |zone| zone.deinit(testing.allocator);
             current_zone = try .fromTzif(testing.allocator, try fixtureBytes(zone_name));
             current_name = zone_name;
         }
@@ -220,7 +220,7 @@ test "gap and fold vectors" {
     var lines = mem.splitScalar(u8, zone_ambiguous_fixture, '\n');
     var current_name: []const u8 = "";
     var current_zone: ?TimeZone = null;
-    defer if (current_zone) |zone| zone.deinit();
+    defer if (current_zone) |zone| zone.deinit(testing.allocator);
     var gap_count: usize = 0;
     var fold_count: usize = 0;
     var plain_count: usize = 0;
@@ -244,7 +244,7 @@ test "gap and fold vectors" {
         try testing.expect(fields.next() == null);
 
         if (!mem.eql(u8, zone_name, current_name)) {
-            if (current_zone) |zone| zone.deinit();
+            if (current_zone) |zone| zone.deinit(testing.allocator);
             current_zone = try .fromTzif(testing.allocator, try fixtureBytes(zone_name));
             current_name = zone_name;
         }
@@ -316,7 +316,7 @@ test "POSIX TZ rule vectors" {
     var lines = mem.splitScalar(u8, posix_fixture, '\n');
     var current_text: []const u8 = "";
     var current_zone: ?TimeZone = null;
-    defer if (current_zone) |zone| zone.deinit();
+    defer if (current_zone) |zone| zone.deinit(testing.allocator);
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
@@ -329,7 +329,7 @@ test "POSIX TZ rule vectors" {
         try testing.expect(fields.next() == null);
 
         if (!mem.eql(u8, tz_text, current_text)) {
-            if (current_zone) |zone| zone.deinit();
+            if (current_zone) |zone| zone.deinit(testing.allocator);
             current_zone = try .fromPosix(testing.allocator, tz_text);
             current_text = tz_text;
         }
@@ -380,8 +380,8 @@ test "invalid POSIX TZ rules are rejected" {
 }
 
 test "fixed and UTC zones do not allocate" {
-    const utc: TimeZone = .utc(testing.allocator);
-    defer utc.deinit();
+    const utc: TimeZone = .utc();
+    defer utc.deinit(testing.allocator);
     const ts: Timestamp = try .init(1_718_454_896, 123);
     const utc_info = utc.toOffsetInfo(ts);
     try testing.expectEqual(@as(i32, 0), utc_info.offset.seconds);
@@ -393,8 +393,8 @@ test "fixed and UTC zones do not allocate" {
     try testing.expectEqual(@as(u32, 123), utc_dt.time.nanosecond);
 
     const east: Offset = try .init(5 * 3600 + 45 * 60);
-    const zone: TimeZone = .fixed(testing.allocator, east);
-    defer zone.deinit();
+    const zone: TimeZone = .fixed(east);
+    defer zone.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, 20_700), zone.toOffset(Timestamp.min).seconds);
     try testing.expectEqual(@as(i32, 20_700), zone.toOffset(Timestamp.max).seconds);
     const dt: DateTime = try .init(2024, 6, 15, 12, 0, 0, 7);
@@ -416,17 +416,17 @@ test "Database loads, caches, and rejects traversal" {
     defer db.deinit(testing.allocator);
 
     const slim = try db.get(testing.allocator, testing.io, "test-slim.tzif");
-    defer slim.deinit();
+    defer slim.deinit(testing.allocator);
     try testing.expectEqualStrings("test-slim.tzif", slim.name().?);
     const ts: Timestamp = try .init(1_710_057_600, 0);
     try testing.expectEqual(@as(i32, -14_400), slim.toOffset(ts).seconds);
 
     const again = try db.get(testing.allocator, testing.io, "test-slim.tzif");
-    defer again.deinit();
+    defer again.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -14_400), again.toOffset(ts).seconds);
 
     const ny = try db.get(testing.allocator, testing.io, "america-new-york-2026f.tzif");
-    defer ny.deinit();
+    defer ny.deinit(testing.allocator);
     const winter: Timestamp = try .init(1_733_028_000, 0);
     try testing.expectEqual(@as(i32, -18_000), ny.toOffset(winter).seconds);
 
@@ -454,7 +454,7 @@ test "Database getLocal handles TZ and TZDIR" {
     });
     defer db.deinit(testing.allocator);
     const by_name = try db.getLocal(testing.allocator, testing.io);
-    defer by_name.deinit();
+    defer by_name.deinit(testing.allocator);
     const summer: Timestamp = try .init(1_710_057_600, 0);
     try testing.expectEqual(@as(i32, -14_400), by_name.toOffset(summer).seconds);
 
@@ -464,7 +464,7 @@ test "Database getLocal handles TZ and TZDIR" {
     });
     defer colon_db.deinit(testing.allocator);
     const by_colon = try colon_db.getLocal(testing.allocator, testing.io);
-    defer by_colon.deinit();
+    defer by_colon.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -14_400), by_colon.toOffset(summer).seconds);
 
     var posix_db: Database = try .init(testing.allocator, testing.io, .{
@@ -473,7 +473,7 @@ test "Database getLocal handles TZ and TZDIR" {
     });
     defer posix_db.deinit(testing.allocator);
     const by_posix = try posix_db.getLocal(testing.allocator, testing.io);
-    defer by_posix.deinit();
+    defer by_posix.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -14_400), by_posix.toOffset(summer).seconds);
     const winter: Timestamp = try .init(1_730_613_600, 0);
     try testing.expectEqual(@as(i32, -18_000), by_posix.toOffset(winter).seconds);
@@ -484,7 +484,7 @@ test "Database getLocal handles TZ and TZDIR" {
     });
     defer empty_db.deinit(testing.allocator);
     const utc = try empty_db.getLocal(testing.allocator, testing.io);
-    defer utc.deinit();
+    defer utc.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, 0), utc.toOffset(summer).seconds);
 }
 
@@ -499,7 +499,7 @@ test "fromTzif frees every partial allocation on OOM" {
             try testing.expectEqual(error.OutOfMemory, err);
             continue;
         };
-        zone.deinit();
+        zone.deinit(failing.allocator());
         break;
     } else return error.TooManyAllocations;
 }
@@ -517,7 +517,7 @@ test "fromPosix frees every partial allocation on OOM" {
             try testing.expectEqual(error.OutOfMemory, err);
             continue;
         };
-        zone.deinit();
+        zone.deinit(failing.allocator());
         break;
     } else return error.TooManyAllocations;
 }
@@ -541,7 +541,7 @@ test "Database.get frees every partial allocation on OOM" {
             else => return err,
         };
         try testing.expectEqualStrings("test-slim.tzif", zone.name().?);
-        zone.deinit();
+        zone.deinit(gpa);
         db.deinit(gpa);
         break;
     } else return error.TooManyAllocations;
@@ -714,7 +714,7 @@ test "empty TZif footer falls back to the last transition type" {
     buf[3528] = '\n';
     buf[3529] = '\n';
     const zone: TimeZone = try .fromTzif(testing.allocator, buf[0 .. 3528 + 2]);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     // Last transition is 2037-11-01 to EST; without a footer it stays EST.
     const summer_2050: Timestamp = try .init(2_540_222_400, 0);
     try testing.expectEqual(@as(i32, -18_000), zone.toOffset(summer_2050).seconds);
@@ -747,7 +747,7 @@ test "TZif version rules and trailing bytes" {
     }
     // A version-0 file parses as v1.
     const zone: TimeZone = try .fromTzif(testing.allocator, v1);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const distant_future: Timestamp = try .init(2_540_222_400, 0);
     try testing.expectEqual(@as(i32, -18_000), zone.toOffset(distant_future).seconds);
 }
@@ -757,7 +757,7 @@ test "TZif leap-second records are validated then ignored" {
     const before: Timestamp = try .init(1_710_054_026, 0);
     const after: Timestamp = try .init(1_710_054_027, 0);
     const zone: TimeZone = try .fromTzif(testing.allocator, right);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, -18_000), zone.toOffset(before).seconds);
     try testing.expectEqual(@as(i32, -14_400), zone.toOffset(after).seconds);
 
@@ -819,29 +819,29 @@ test "civil extremes with offsets return OutOfRange" {
         testing.allocator,
         try fixtureBytes("Asia/Tokyo"),
     );
-    defer tokyo.deinit();
+    defer tokyo.deinit(testing.allocator);
     // Tokyo's pre-first-transition LMT is +9:19:59; DateTime.min minus that
     // offset falls below Timestamp.min.
     try testing.expectError(error.OutOfRange, tokyo.toTimestamp(DateTime.min, .compatible));
     // At DateTime.max, Tokyo's +09:00 pushes the instant past Timestamp.max.
     try testing.expectError(error.OutOfRange, tokyo.toTimestamp(DateTime.max, .compatible));
 
-    const utc: TimeZone = .utc(testing.allocator);
-    defer utc.deinit();
+    const utc: TimeZone = .utc();
+    defer utc.deinit(testing.allocator);
     // Both civil extremes are outside Timestamp at UTC; the bounds only meet
     // at the maximum offsets (DateTime.min with Offset.min, DateTime.max with
     // Offset.max).
     try testing.expectError(error.OutOfRange, utc.toTimestamp(DateTime.min, .compatible));
     try testing.expectError(error.OutOfRange, utc.toTimestamp(DateTime.max, .compatible));
 
-    const west: TimeZone = .fixed(testing.allocator, Offset.min);
-    defer west.deinit();
+    const west: TimeZone = .fixed(Offset.min);
+    defer west.deinit(testing.allocator);
     const min_ts = try west.toTimestamp(DateTime.min, .compatible);
     try testing.expectEqual(Timestamp.min.seconds, min_ts.seconds);
     try testing.expectEqual(Timestamp.min.nanoseconds, min_ts.nanoseconds);
 
-    const east: TimeZone = .fixed(testing.allocator, Offset.max);
-    defer east.deinit();
+    const east: TimeZone = .fixed(Offset.max);
+    defer east.deinit(testing.allocator);
     const max_ts = try east.toTimestamp(DateTime.max, .compatible);
     try testing.expectEqual(Timestamp.max.seconds, max_ts.seconds);
     try testing.expectEqual(Timestamp.max.nanoseconds, max_ts.nanoseconds);

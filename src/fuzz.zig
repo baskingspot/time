@@ -130,7 +130,7 @@ fn fuzzTzif(_: void, smith: *testing.Smith) !void {
     const length: usize = @intCast(smith.valueRangeAtMost(u32, 0, input_buf.len));
     smith.bytes(input_buf[0..length]);
     const zone = TimeZone.fromTzif(testing.allocator, input_buf[0..length]) catch return;
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
 
     _ = zone.toOffset(Timestamp.min);
     _ = zone.toOffset(Timestamp.unix_epoch);
@@ -222,7 +222,7 @@ fn fuzzRfc9557(db: *Database, smith: *testing.Smith) !void {
         input_buf[0..length],
         options,
     ) catch return;
-    defer zdt.deinit();
+    defer zdt.deinit(testing.allocator);
     const zone_offset = zdt.zone.toOffset(zdt.timestamp);
     try testing.expectEqual(zdt.offset.seconds, zone_offset.seconds);
     const derived: DateTime = zdt.timestamp.toDateTime(zdt.offset);
@@ -240,7 +240,7 @@ fn fuzzRfc9557(db: *Database, smith: *testing.Smith) !void {
         printed,
         .{},
     ) catch return;
-    defer reparsed.deinit();
+    defer reparsed.deinit(testing.allocator);
     const want_seconds = zdt.timestamp.seconds;
     const want_nanos = zdt.timestamp.nanoseconds;
     try testing.expectEqual(want_seconds, reparsed.timestamp.seconds);
@@ -381,7 +381,7 @@ const fuzz_zone_tzifs = [_][]const u8{
 fn fuzzZdtAt(_: void, smith: *testing.Smith) !ZonedDateTime {
     const index = smith.valueRangeAtMost(u32, 0, fuzz_zone_tzifs.len - 1);
     const zone: TimeZone = try .fromTzif(testing.allocator, fuzz_zone_tzifs[index]);
-    defer zone.deinit();
+    defer zone.deinit(testing.allocator);
     const dt: DateTime = try .init(
         @intCast(smith.valueRangeAtMost(i16, 2000, 2030)),
         @intCast(smith.valueRangeAtMost(u8, 1, 12)),
@@ -396,12 +396,12 @@ fn fuzzZdtAt(_: void, smith: *testing.Smith) !ZonedDateTime {
 
 fn fuzzZdtArithmetic(_: void, smith: *testing.Smith) !void {
     var base = try fuzzZdtAt({}, smith);
-    defer base.deinit();
+    defer base.deinit(testing.allocator);
     const span = fuzzSpan(smith);
 
     if (base.checkedAddSpan(span)) |added| {
         var result = added;
-        defer result.deinit();
+        defer result.deinit(testing.allocator);
         const offset = result.zone.toOffset(result.timestamp);
         try testing.expectEqual(result.offset.seconds, offset.seconds);
         const derived: DateTime = result.timestamp.toDateTime(result.offset);
@@ -409,7 +409,7 @@ fn fuzzZdtArithmetic(_: void, smith: *testing.Smith) !void {
     } else |_| {}
     if (base.checkedSubSpan(span)) |subtracted| {
         var result = subtracted;
-        defer result.deinit();
+        defer result.deinit(testing.allocator);
     } else |_| {}
 
     const duration = SignedDuration.init(
@@ -418,17 +418,17 @@ fn fuzzZdtArithmetic(_: void, smith: *testing.Smith) !void {
     ) catch return;
     if (base.checkedAddDuration(duration)) |added| {
         var result = added;
-        defer result.deinit();
+        defer result.deinit(testing.allocator);
     } else |_| {}
 
     var other = try fuzzZdtAt({}, smith);
-    defer other.deinit();
+    defer other.deinit(testing.allocator);
     const largest = fuzzUnit(smith);
     if (base.until(other, largest)) |delta| {
         // Adding the span back to base must reach other when it succeeds.
         if (base.checkedAddSpan(delta)) |back| {
             var result = back;
-            defer result.deinit();
+            defer result.deinit(testing.allocator);
         } else |_| {}
     } else |_| {}
 }

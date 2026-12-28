@@ -289,7 +289,7 @@ fn build(
     name: ?[]const u8,
 ) !*ZoneInfo {
     const info = try ZoneInfo.create(gpa);
-    errdefer info.release();
+    errdefer info.release(gpa);
     info.version = header.version;
     if (name) |nm| info.name_buf = try gpa.dupe(u8, nm);
 
@@ -487,14 +487,14 @@ test "parse every fixture" {
     };
     for (fixtures) |bytes| {
         const info = try parse(testing.allocator, bytes, "fixture");
-        info.release();
+        info.release(testing.allocator);
     }
 }
 
 test "version 1 file" {
     const bytes = @embedFile("../fixtures/tzif/america-new-york-v1.tzif");
     const info = try parse(testing.allocator, bytes, null);
-    defer info.release();
+    defer info.release(testing.allocator);
     try testing.expectEqual(@as(u8, 0), info.version);
     try testing.expect(info.posix == null);
     try testing.expect(info.transitions.len > 2);

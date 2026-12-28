@@ -28,13 +28,19 @@ pub const Options = struct {
 const max_file_bytes: usize = 4 * 1024 * 1024;
 const default_roots = [_][]const u8{ "/usr/share/zoneinfo", "/etc/zoneinfo" };
 
-root: ?[]u8 = null,
-tz: ?[]u8 = null,
-cache: StringArrayHashMap(TimeZone) = .empty,
+root: ?[]u8,
+tz: ?[]u8,
+cache: StringArrayHashMap(TimeZone),
+
+pub const empty: Database = .{
+    .root = null,
+    .tz = null,
+    .cache = .empty,
+};
 
 /// Opens a zone database. Roots and the `TZ` value are resolved once here.
 pub fn init(gpa: Allocator, io: Io, options: Options) !Database {
-    var db: Database = .{};
+    var db: Database = .empty;
     errdefer db.deinit(gpa);
     if (options.tz) |value| db.tz = try gpa.dupe(u8, value);
     const root = options.dir orelse options.tzdir orelse discoverRoot(io);
@@ -47,7 +53,7 @@ pub fn deinit(self: *Database, gpa: Allocator) void {
     var it = self.cache.iterator();
     while (it.next()) |entry| {
         gpa.free(entry.key_ptr.*);
-        entry.value_ptr.deinit();
+        entry.value_ptr.deinit(gpa);
     }
     self.cache.deinit(gpa);
     if (self.root) |root| gpa.free(root);
@@ -72,7 +78,7 @@ pub fn get(self: *Database, gpa: Allocator, io: Io, name: []const u8) !TimeZone 
     defer gpa.free(bytes);
     const info = try Tzif.parse(gpa, bytes, name);
     const tz: TimeZone = .adoptZone(info);
-    errdefer tz.deinit();
+    errdefer tz.deinit(gpa);
     const key = try gpa.dupe(u8, name);
     errdefer gpa.free(key);
     try self.cache.put(gpa, key, tz);
@@ -88,7 +94,7 @@ pub fn getLocal(self: *Database, gpa: Allocator, io: Io) !TimeZone {
             forced_name = true;
             value = value[1..];
         }
-        if (value.len == 0) return .utc(gpa);
+        if (value.len == 0) return .utc();
         if (Io.Dir.path.isAbsolute(value)) {
             const bytes = try readFile(gpa, io, value);
             defer gpa.free(bytes);
@@ -152,12 +158,12 @@ test "database root, cache, traversal, and local resolution" {
     defer db.deinit(gpa);
 
     const ny = try db.get(gpa, io, "america-new-york-2026f.tzif");
-    defer ny.deinit();
+    defer ny.deinit(gpa);
     try testing.expectEqualStrings("america-new-york-2026f.tzif", ny.name().?);
     const dt: DateTime = try .init(2024, 3, 10, 2, 30, 0, 0);
     try testing.expectEqual(@as(i64, 1710055800), (try ny.toTimestamp(dt, .compatible)).seconds);
     const ny_again = try db.get(gpa, io, "america-new-york-2026f.tzif");
-    defer ny_again.deinit();
+    defer ny_again.deinit(gpa);
     const jan: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 1, 15, 0, 0, 0, 0),
         Offset.utc,
@@ -184,7 +190,7 @@ test "database root, cache, traversal, and local resolution" {
     });
     defer db_posix.deinit(gpa);
     const posix_zone = try db_posix.getLocal(gpa, io);
-    defer posix_zone.deinit();
+    defer posix_zone.deinit(gpa);
     try testing.expectEqual(@as(i32, 3600), posix_zone.toOffset(jan).seconds);
     const jul: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 7, 15, 0, 0, 0, 0),
@@ -199,7 +205,7 @@ test "database root, cache, traversal, and local resolution" {
     });
     defer db_name.deinit(gpa);
     const named = try db_name.getLocal(gpa, io);
-    defer named.deinit();
+    defer named.deinit(gpa);
     try testing.expectEqualStrings("america-new-york-2026f.tzif", named.name().?);
     try testing.expectEqual(@as(i32, -18000), named.toOffset(jan).seconds);
     try testing.expectError(error.ZoneNotFound, blk: {
@@ -215,14 +221,14 @@ test "database root, cache, traversal, and local resolution" {
     var db_empty: Database = try .init(gpa, io, .{ .tz = "" });
     defer db_empty.deinit(gpa);
     const utc_zone = try db_empty.getLocal(gpa, io);
-    defer utc_zone.deinit();
+    defer utc_zone.deinit(gpa);
     try testing.expectEqual(@as(i32, 0), utc_zone.toOffset(jan).seconds);
 
     // TZDIR acts as the root when dir is null.
     var db_tzdir: Database = try .init(gpa, io, .{ .tzdir = "src/fixtures/tzif" });
     defer db_tzdir.deinit(gpa);
     const tokyo = try db_tzdir.get(gpa, io, "asia-tokyo.tzif");
-    defer tokyo.deinit();
+    defer tokyo.deinit(gpa);
     try testing.expectEqual(@as(i32, 32400), tokyo.toOffset(jan).seconds);
 
     // An absolute path in TZ loads that file directly.
@@ -233,7 +239,7 @@ test "database root, cache, traversal, and local resolution" {
     var db_abs: Database = try .init(gpa, io, .{ .tz = abs_path });
     defer db_abs.deinit(gpa);
     const abs_zone = try db_abs.getLocal(gpa, io);
-    defer abs_zone.deinit();
+    defer abs_zone.deinit(gpa);
     try testing.expect(abs_zone.name() == null);
     try testing.expectEqual(@as(i32, -18000), abs_zone.toOffset(jan).seconds);
 

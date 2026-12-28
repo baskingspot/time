@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const heap = std.heap;
+const gpa = heap.page_allocator;
 
 const testingx = @import("testingx");
 const time = @import("time");
@@ -56,8 +57,8 @@ pub fn benchmarkTimestampToDateTimeUtc(b: *testingx.B) !void {
 }
 
 pub fn benchmarkTimestampToDateTimeNewYork(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
-    defer zone.deinit();
+    const zone: TimeZone = try .fromTzif(gpa, new_york_tzif);
+    defer zone.deinit(gpa);
     const stamps = makeStamps();
     var sink: i64 = 0;
     defer b.keepAlive(sink);
@@ -70,8 +71,8 @@ pub fn benchmarkTimestampToDateTimeNewYork(b: *testingx.B) !void {
 }
 
 pub fn benchmarkTzifOffsetLookup(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
-    defer zone.deinit();
+    const zone: TimeZone = try .fromTzif(gpa, new_york_tzif);
+    defer zone.deinit(gpa);
     const stamps = makeStamps();
     var sink: i32 = 0;
     defer b.keepAlive(sink);
@@ -84,10 +85,10 @@ pub fn benchmarkTzifOffsetLookup(b: *testingx.B) !void {
 
 pub fn benchmarkPosixOffsetLookup(b: *testingx.B) !void {
     const zone: TimeZone = try .fromPosix(
-        heap.page_allocator,
+        gpa,
         "EST5EDT,M3.2.0,M11.1.0",
     );
-    defer zone.deinit();
+    defer zone.deinit(gpa);
     const stamps = makeStamps();
     var sink: i32 = 0;
     defer b.keepAlive(sink);
@@ -100,8 +101,8 @@ pub fn benchmarkPosixOffsetLookup(b: *testingx.B) !void {
 }
 
 pub fn benchmarkCivilToInstantGapFold(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
-    defer zone.deinit();
+    const zone: TimeZone = try .fromTzif(gpa, new_york_tzif);
+    defer zone.deinit(gpa);
     const datetimes = makeAmbiguousDatetimes();
     var sink: i64 = 0;
     defer b.keepAlive(sink);
@@ -114,11 +115,11 @@ pub fn benchmarkCivilToInstantGapFold(b: *testingx.B) !void {
 }
 
 pub fn benchmarkZonedDateTimeAddSpanDst(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
-    defer zone.deinit();
+    const zone: TimeZone = try .fromTzif(gpa, new_york_tzif);
+    defer zone.deinit(gpa);
     const start: DateTime = try .init(2024, 3, 9, 2, 30, 0, 0);
     const base: ZonedDateTime = try .fromDateTime(start, zone, .compatible);
-    defer base.deinit();
+    defer base.deinit(gpa);
     const spans = [_]Span{ .{ .days = 1 }, .{ .hours = 24 } };
     var sink: i64 = 0;
     defer b.keepAlive(sink);
@@ -126,22 +127,22 @@ pub fn benchmarkZonedDateTimeAddSpanDst(b: *testingx.B) !void {
     while (try b.loop()) : (i +%= 1) {
         const span = spans[i & 1];
         const result = try base.checkedAddSpan(span);
-        defer result.deinit();
+        defer result.deinit(gpa);
         sink +%= result.timestamp.seconds +% result.offset.seconds;
         sink +%= result.datetime.time.hour;
     }
 }
 
 pub fn benchmarkZonedDateTimeUntilFold(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
-    defer zone.deinit();
+    const zone: TimeZone = try .fromTzif(gpa, new_york_tzif);
+    defer zone.deinit(gpa);
     const start: DateTime = try .init(2024, 11, 2, 1, 30, 0, 0);
     const first: ZonedDateTime = try .fromDateTime(start, zone, .compatible);
-    defer first.deinit();
+    defer first.deinit(gpa);
     // 2024-11-03T01:30:00-05:00, the second occurrence in the fold.
     const later_ts: Timestamp = try .init(1_730_615_400, 0);
     const second: ZonedDateTime = .init(later_ts, zone);
-    defer second.deinit();
+    defer second.deinit(gpa);
     var sink: i64 = 0;
     defer b.keepAlive(sink);
     var i: u32 = 0;
