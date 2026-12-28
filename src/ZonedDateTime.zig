@@ -488,6 +488,34 @@ test "day steps keep wall time across DST" {
     try testing.expectEqual(@as(u8, 31), last.date().day);
 }
 
+test "start and end of day at a midnight gap" {
+    const testing = std.testing;
+    // America/Sao_Paulo started DST at midnight on 2018-11-04: the clock
+    // jumped from 00:00 to 01:00.
+    const bytes = @embedFile("fixtures/tzif/america-sao-paulo.tzif");
+    const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
+    defer zone.deinit();
+    const zdt: ZonedDateTime = try .fromDateTime(
+        try DateTime.init(2018, 11, 4, 12, 0, 0, 0),
+        zone,
+        .compatible,
+    );
+    defer zdt.deinit();
+    try testing.expectEqual(@as(i32, -2 * 3600), zdt.offset.seconds);
+    const start = try zdt.startOfDay();
+    defer start.deinit();
+    try testing.expectEqual(@as(u8, 4), start.date().day);
+    try testing.expectEqual(@as(u8, 1), start.time().hour);
+    try testing.expectEqual(@as(u8, 0), start.time().minute);
+    try testing.expectEqual(@as(i32, -2 * 3600), start.offset.seconds);
+    const end = try zdt.endOfDay();
+    defer end.deinit();
+    try testing.expectEqual(@as(u8, 4), end.date().day);
+    try testing.expectEqual(@as(u8, 23), end.time().hour);
+    try testing.expectEqual(@as(u8, 59), end.time().second);
+    try testing.expectEqual(@as(u32, 999_999_999), end.time().nanosecond);
+}
+
 test "withTimeZone keeps the instant" {
     const testing = std.testing;
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
