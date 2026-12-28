@@ -4,7 +4,11 @@
 const testingx = @import("testingx");
 
 const civil_bench = @import("civil_bench.zig");
+const rfc3339_bench = @import("fmt/rfc3339_bench.zig");
+const tz_bench = @import("tz_bench.zig");
 
 pub fn benchmarkMain(b: *testingx.B) !void {
     try b.addMod(civil_bench);
+    try b.addMod(rfc3339_bench);
+    try b.addMod(tz_bench);
 }
