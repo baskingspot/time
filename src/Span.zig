@@ -4,7 +4,7 @@ const std = @import("std");
 const math = std.math;
 const meta = std.meta;
 const testing = std.testing;
-const std_time = std.time;
+const time = std.time;
 
 const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
@@ -321,19 +321,19 @@ fn roundCalendar(
         var high = relspan.withoutLower(smallest);
         setField(&high, smallest, 0);
         if (smallest == .day) {
-            const lower = @as(i128, relspan.days) * std_time.ns_per_day + relspan.timeNanoseconds();
-            const step = options.increment * std_time.ns_per_day;
+            const lower = @as(i128, relspan.days) * time.ns_per_day + relspan.timeNanoseconds();
+            const step = options.increment * time.ns_per_day;
             const rounded = mode.roundI128(lower, step);
-            const days: i64 = @intCast(@divTrunc(rounded, std_time.ns_per_day));
+            const days: i64 = @intCast(@divTrunc(rounded, time.ns_per_day));
             high.days = days;
             const candidate = try start.checkedAdd(high);
             return start.until(candidate, largest);
         }
-        const lower = @as(i128, relspan.weeks) * std_time.ns_per_week +
-            @as(i128, relspan.days) * std_time.ns_per_day + relspan.timeNanoseconds();
-        const step = options.increment * std_time.ns_per_week;
+        const lower = @as(i128, relspan.weeks) * time.ns_per_week +
+            @as(i128, relspan.days) * time.ns_per_day + relspan.timeNanoseconds();
+        const step = options.increment * time.ns_per_week;
         const rounded = mode.roundI128(lower, step);
-        const weeks: i64 = @intCast(@divTrunc(rounded, std_time.ns_per_week));
+        const weeks: i64 = @intCast(@divTrunc(rounded, time.ns_per_week));
         high.weeks = weeks;
         const candidate = try start.checkedAdd(high);
         return start.until(candidate, largest);
@@ -404,17 +404,17 @@ pub fn civilNs(dt: DateTime) i128 {
 
 /// Total nanoseconds of the time-only fields (hours through nanoseconds).
 pub fn timeNanoseconds(self: Span) i128 {
-    return @as(i128, self.hours) * std_time.ns_per_hour +
-        @as(i128, self.minutes) * std_time.ns_per_min +
-        @as(i128, self.seconds) * std_time.ns_per_s +
-        @as(i128, self.milliseconds) * std_time.ns_per_ms +
-        @as(i128, self.microseconds) * std_time.ns_per_us +
+    return @as(i128, self.hours) * time.ns_per_hour +
+        @as(i128, self.minutes) * time.ns_per_min +
+        @as(i128, self.seconds) * time.ns_per_s +
+        @as(i128, self.milliseconds) * time.ns_per_ms +
+        @as(i128, self.microseconds) * time.ns_per_us +
         self.nanoseconds;
 }
 
 fn fixedNs(self: Span) i128 {
-    return @as(i128, self.weeks) * std_time.ns_per_week +
-        @as(i128, self.days) * std_time.ns_per_day +
+    return @as(i128, self.weeks) * time.ns_per_week +
+        @as(i128, self.days) * time.ns_per_day +
         self.timeNanoseconds();
 }
 

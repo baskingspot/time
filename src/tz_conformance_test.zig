@@ -6,13 +6,18 @@
 //! zoneinfo (reading the exact fixture bytes) and libc TZ rules.
 
 const std = @import("std");
-const fmt = std.fmt;
 const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
+const std_time = std.time;
 
 const DateTime = @import("civil/DateTime.zig");
 const Offset = @import("Offset.zig");
+const test_helpers = @import("test_helpers.zig");
+const all_fixture_bytes = test_helpers.all_tzif_bytes;
+const nextField = test_helpers.nextField;
+const parseNumber = test_helpers.parseNumber;
+const fixtureBytes = test_helpers.tzifFixtureBytes;
 const Timestamp = @import("Timestamp.zig");
 const ambiguous_mod = @import("tz/ambiguous.zig");
 const Disambiguation = ambiguous_mod.Disambiguation;
@@ -20,134 +25,13 @@ const Database = @import("tz/Database.zig");
 const Posix = @import("tz/Posix.zig");
 const TimeZone = @import("tz/TimeZone.zig");
 
-const Fixture = struct {
-    name: []const u8,
-    bytes: []const u8,
-};
-
-const fixtures = [_]Fixture{
-    .{
-        .name = "America/New_York",
-        .bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif"),
-    },
-    .{
-        .name = "Australia/Lord_Howe",
-        .bytes = @embedFile("fixtures/tzif/australia-lord-howe-2026f.tzif"),
-    },
-    .{
-        .name = "Pacific/Apia",
-        .bytes = @embedFile("fixtures/tzif/pacific-apia-2026f.tzif"),
-    },
-    .{
-        .name = "Europe/Dublin",
-        .bytes = @embedFile("fixtures/tzif/europe-dublin.tzif"),
-    },
-    .{
-        .name = "Asia/Kathmandu",
-        .bytes = @embedFile("fixtures/tzif/asia-kathmandu-2026f.tzif"),
-    },
-    .{
-        .name = "Asia/Jerusalem",
-        .bytes = @embedFile("fixtures/tzif/asia-jerusalem-2026f.tzif"),
-    },
-    .{
-        .name = "America/New_York_v1",
-        .bytes = @embedFile("fixtures/tzif/america-new-york-v1.tzif"),
-    },
-    .{ .name = "Test/Slim", .bytes = @embedFile("fixtures/tzif/test-slim.tzif") },
-    .{ .name = "Test/Fat", .bytes = @embedFile("fixtures/tzif/test-fat.tzif") },
-    .{
-        .name = "right/America/New_York",
-        .bytes = @embedFile("fixtures/tzif/right-america-new-york.tzif"),
-    },
-    .{
-        .name = "America/St_Johns",
-        .bytes = @embedFile("fixtures/tzif/america-st-johns.tzif"),
-    },
-    .{
-        .name = "Antarctica/Troll",
-        .bytes = @embedFile("fixtures/tzif/antarctica-troll.tzif"),
-    },
-    .{ .name = "Asia/Tokyo", .bytes = @embedFile("fixtures/tzif/asia-tokyo.tzif") },
-    .{
-        .name = "Pacific/Honolulu",
-        .bytes = @embedFile("fixtures/tzif/pacific-honolulu.tzif"),
-    },
-    .{
-        .name = "Australia/Sydney_RHEL8",
-        .bytes = @embedFile("fixtures/tzif/australia-sydney-rhel8.tzif"),
-    },
-    .{
-        .name = "America/Boa_Vista",
-        .bytes = @embedFile("fixtures/tzif/america-boa-vista.tzif"),
-    },
-    .{
-        .name = "America/Sao_Paulo",
-        .bytes = @embedFile("fixtures/tzif/america-sao-paulo.tzif"),
-    },
-    .{
-        .name = "America/Sitka",
-        .bytes = @embedFile("fixtures/tzif/america-sitka.tzif"),
-    },
-    .{
-        .name = "Australia/Tasmania",
-        .bytes = @embedFile("fixtures/tzif/australia-tasmania.tzif"),
-    },
-    .{ .name = "Etc/UTC", .bytes = @embedFile("fixtures/tzif/utc.tzif") },
-    .{
-        .name = "America/New_York_2024a",
-        .bytes = @embedFile("fixtures/tzif/america-new-york.tzif"),
-    },
-};
-
-const all_fixture_bytes = [_][]const u8{
-    @embedFile("fixtures/tzif/america-boa-vista.tzif"),
-    @embedFile("fixtures/tzif/america-new-york-2026f.tzif"),
-    @embedFile("fixtures/tzif/america-new-york-v1.tzif"),
-    @embedFile("fixtures/tzif/america-new-york.tzif"),
-    @embedFile("fixtures/tzif/america-sao-paulo.tzif"),
-    @embedFile("fixtures/tzif/america-sitka.tzif"),
-    @embedFile("fixtures/tzif/america-st-johns.tzif"),
-    @embedFile("fixtures/tzif/antarctica-troll.tzif"),
-    @embedFile("fixtures/tzif/asia-jerusalem-2026f.tzif"),
-    @embedFile("fixtures/tzif/asia-kathmandu-2026f.tzif"),
-    @embedFile("fixtures/tzif/asia-tokyo.tzif"),
-    @embedFile("fixtures/tzif/australia-lord-howe-2026f.tzif"),
-    @embedFile("fixtures/tzif/australia-sydney-rhel8.tzif"),
-    @embedFile("fixtures/tzif/australia-tasmania.tzif"),
-    @embedFile("fixtures/tzif/europe-dublin.tzif"),
-    @embedFile("fixtures/tzif/pacific-apia-2026f.tzif"),
-    @embedFile("fixtures/tzif/pacific-honolulu.tzif"),
-    @embedFile("fixtures/tzif/right-america-new-york.tzif"),
-    @embedFile("fixtures/tzif/test-fat.tzif"),
-    @embedFile("fixtures/tzif/test-slim.tzif"),
-    @embedFile("fixtures/tzif/utc.tzif"),
-};
-
 const zone_offsets_fixture = @embedFile("fixtures/zone_offsets.tsv");
 const zone_ambiguous_fixture = @embedFile("fixtures/zone_ambiguous.tsv");
 const posix_fixture = @embedFile("fixtures/posix_tz.tsv");
 
-fn fixtureBytes(name: []const u8) ![]const u8 {
-    for (fixtures) |fixture| {
-        if (mem.eql(u8, fixture.name, name)) return fixture.bytes;
-    }
-    return error.UnknownFixture;
-}
-
-fn nextField(fields: anytype) ![]const u8 {
-    return fields.next() orelse return error.BadFixture;
-}
-
-fn parseNumber(comptime T: type, text: []const u8) !T {
-    return fmt.parseInt(T, text, 10);
-}
-
 fn civilEpochSeconds(dt: DateTime) i64 {
-    return @as(i64, dt.date.toUnixEpochDay()) * 86400 +
-        @as(i64, dt.time.hour) * 3600 +
-        @as(i64, dt.time.minute) * 60 +
-        dt.time.second;
+    return @as(i64, dt.date.toUnixEpochDay()) * std_time.s_per_day +
+        dt.time.toSecondOfDay();
 }
 
 test "every TZif fixture parses and answers edge lookups" {

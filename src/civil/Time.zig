@@ -1,10 +1,10 @@
 //! A civil time of day with nanosecond precision.
 
 const std = @import("std");
-const debug = std.debug;
+const assert = std.debug.assert;
 const math = std.math;
 const testing = std.testing;
-const std_time = std.time;
+const time = std.time;
 
 const Time = @This();
 
@@ -52,14 +52,14 @@ pub fn eql(self: Time, other: Time) bool {
 
 /// Whole seconds since midnight, `0..=86_399`.
 pub fn toSecondOfDay(self: Time) u32 {
-    return @as(u32, self.hour) * std_time.s_per_hour +
-        @as(u32, self.minute) * std_time.s_per_min +
+    return @as(u32, self.hour) * time.s_per_hour +
+        @as(u32, self.minute) * time.s_per_min +
         self.second;
 }
 
 /// Nanoseconds since midnight, `0..=86_399_999_999_999`.
 pub fn toNanosecondOfDay(self: Time) u64 {
-    return @as(u64, self.toSecondOfDay()) * std_time.ns_per_s + self.nanosecond;
+    return @as(u64, self.toSecondOfDay()) * time.ns_per_s + self.nanosecond;
 }
 
 /// Build a civil time from whole seconds since midnight (`0..=86_399`) and
@@ -67,8 +67,8 @@ pub fn toNanosecondOfDay(self: Time) u64 {
 /// Ben Joffe's parallel fixed-point time-of-day algorithm:
 /// https://www.benjoffe.com/fast-time-of-day#new2
 pub fn fromSecondOfDay(second_of_day: u32, nanosecond: u32) Time {
-    debug.assert(second_of_day < std_time.s_per_day);
-    debug.assert(nanosecond < std_time.ns_per_s);
+    assert(second_of_day < time.s_per_day);
+    assert(nanosecond < time.ns_per_s);
     const hprd: u64 = @as(u64, second_of_day) * 1_193_047;
     const mlow: u32 = @truncate(@as(u64, second_of_day) * 71_582_789);
     const hlow: u32 = @truncate(hprd);
@@ -102,7 +102,7 @@ test "second 60 is rejected by the leap-second policy" {
 
 test "fromSecondOfDay matches division across a full day" {
     var second: u32 = 0;
-    while (second < std_time.s_per_day) : (second += 1) {
+    while (second < time.s_per_day) : (second += 1) {
         const t: Time = .fromSecondOfDay(second, 0);
         try testing.expectEqual(@as(u8, @intCast(second / 3600)), t.hour);
         try testing.expectEqual(@as(u8, @intCast((second % 3600) / 60)), t.minute);

@@ -7,87 +7,23 @@
 const std = @import("std");
 const fmt = std.fmt;
 const mem = std.mem;
-const meta = std.meta;
 const testing = std.testing;
 
-const Date = @import("civil/Date.zig");
-const DateTime = @import("civil/DateTime.zig");
-const RoundMode = @import("round_mode.zig").RoundMode;
 const SignedDuration = @import("SignedDuration.zig");
 const Span = @import("Span.zig");
+const test_helpers = @import("test_helpers.zig");
+const nextField = test_helpers.nextField;
+const parseDateText = test_helpers.parseDateText;
+const parseDateTimeText = test_helpers.parseDateTimeText;
+const parseDurationText = test_helpers.parseDurationText;
+const parseNumber = test_helpers.parseNumber;
+const parseRoundMode = test_helpers.parseRoundMode;
+const parseSpanText = test_helpers.parseSpanText;
+const parseUnit = test_helpers.parseUnit;
 const Unit = @import("unit.zig").Unit;
 
 const signed_duration_fixture = @embedFile("fixtures/signed_duration.tsv");
 const span_fixture = @embedFile("fixtures/span.tsv");
-
-fn nextField(fields: anytype) ![]const u8 {
-    return fields.next() orelse return error.BadFixture;
-}
-
-fn parseNumber(comptime T: type, text: []const u8) !T {
-    return fmt.parseInt(T, text, 10);
-}
-
-fn parseUnit(text: []const u8) !Unit {
-    return meta.stringToEnum(Unit, text) orelse error.BadFixture;
-}
-
-fn parseRoundMode(text: []const u8) !RoundMode {
-    return meta.stringToEnum(RoundMode, text) orelse error.BadFixture;
-}
-
-fn parseDateText(text: []const u8) !Date {
-    var index: usize = 0;
-    var negative = false;
-    if (text[0] == '-') {
-        negative = true;
-        index = 1;
-    }
-    const year_value = try parseNumber(i16, text[index .. index + 4]);
-    const year: i16 = if (negative) -year_value else year_value;
-    const month = try parseNumber(u8, text[index + 5 .. index + 7]);
-    const day = try parseNumber(u8, text[index + 8 .. index + 10]);
-    return Date.init(year, month, day);
-}
-
-fn parseDateTimeText(text: []const u8) !DateTime {
-    var index: usize = 0;
-    var negative = false;
-    if (text[0] == '-') {
-        negative = true;
-        index = 1;
-    }
-    const year_value = try parseNumber(i16, text[index .. index + 4]);
-    const year: i16 = if (negative) -year_value else year_value;
-    const month = try parseNumber(u8, text[index + 5 .. index + 7]);
-    const day = try parseNumber(u8, text[index + 8 .. index + 10]);
-    const hour = try parseNumber(u8, text[index + 11 .. index + 13]);
-    const minute = try parseNumber(u8, text[index + 14 .. index + 16]);
-    const second = try parseNumber(u8, text[index + 17 .. index + 19]);
-    const nanosecond = try parseNumber(u32, text[index + 20 .. index + 29]);
-    return DateTime.init(year, month, day, hour, minute, second, nanosecond);
-}
-
-fn parseSpanText(text: []const u8) !Span {
-    var values: [10]i64 = undefined;
-    var fields = mem.splitScalar(u8, text, ',');
-    for (&values) |*value| {
-        value.* = try parseNumber(i64, try nextField(&fields));
-    }
-    if (fields.next() != null) return error.BadFixture;
-    return .{
-        .years = values[0],
-        .months = values[1],
-        .weeks = values[2],
-        .days = values[3],
-        .hours = values[4],
-        .minutes = values[5],
-        .seconds = values[6],
-        .milliseconds = values[7],
-        .microseconds = values[8],
-        .nanoseconds = values[9],
-    };
-}
 
 fn parseRelative(text: []const u8) !?Span.Relative {
     if (mem.eql(u8, text, "none")) return null;
@@ -101,21 +37,6 @@ fn parseRelative(text: []const u8) !?Span.Relative {
         return .{ .datetime = dt };
     }
     return error.BadFixture;
-}
-
-fn parseDurationText(text: []const u8) !SignedDuration {
-    const colon = mem.findScalar(u8, text, ':') orelse return error.BadFixture;
-    const seconds = try parseNumber(i64, text[0..colon]);
-    const nanos = try parseNumber(i32, text[colon + 1 ..]);
-    const duration: SignedDuration = .{ .seconds = seconds, .nanoseconds = nanos };
-    return duration;
-}
-
-fn parseSignedDurationOperand(text: []const u8) !SignedDuration {
-    const colon = mem.findScalar(u8, text, ':') orelse return error.BadFixture;
-    const seconds = try parseNumber(i64, text[0..colon]);
-    const nanos = try parseNumber(i32, text[colon + 1 ..]);
-    return .{ .seconds = seconds, .nanoseconds = nanos };
 }
 
 fn parseDurationError(name: []const u8) anyerror {
@@ -230,10 +151,10 @@ test "SignedDuration conformance vectors" {
             if (mem.eql(u8, op, "neg")) {
                 try expectDuration(expected_error, exp_seconds, exp_nanos, a.checkedNeg());
             } else if (mem.eql(u8, op, "add")) {
-                const b = try parseSignedDurationOperand(b_text);
+                const b = try parseDurationText(b_text);
                 try expectDuration(expected_error, exp_seconds, exp_nanos, a.checkedAdd(b));
             } else if (mem.eql(u8, op, "sub")) {
-                const b = try parseSignedDurationOperand(b_text);
+                const b = try parseDurationText(b_text);
                 try expectDuration(expected_error, exp_seconds, exp_nanos, a.checkedSub(b));
             } else if (mem.eql(u8, op, "mul")) {
                 const factor = try parseNumber(i32, b_text);

@@ -19,6 +19,7 @@ const Offset = @import("Offset.zig");
 const RoundMode = @import("round_mode.zig").RoundMode;
 const SignedDuration = @import("SignedDuration.zig");
 const Span = @import("Span.zig");
+const test_helpers = @import("test_helpers.zig");
 const Timestamp = @import("Timestamp.zig");
 const Disambiguation = @import("tz/ambiguous.zig").Disambiguation;
 const Database = @import("tz/Database.zig");
@@ -53,29 +54,7 @@ const posix_corpus: []const []const u8 = &.{
     "<-03>3",
 };
 
-const tzif_corpus: []const []const u8 = &.{
-    @embedFile("fixtures/tzif/america-boa-vista.tzif"),
-    @embedFile("fixtures/tzif/america-new-york-2026f.tzif"),
-    @embedFile("fixtures/tzif/america-new-york-v1.tzif"),
-    @embedFile("fixtures/tzif/america-new-york.tzif"),
-    @embedFile("fixtures/tzif/america-sao-paulo.tzif"),
-    @embedFile("fixtures/tzif/america-sitka.tzif"),
-    @embedFile("fixtures/tzif/america-st-johns.tzif"),
-    @embedFile("fixtures/tzif/antarctica-troll.tzif"),
-    @embedFile("fixtures/tzif/asia-jerusalem-2026f.tzif"),
-    @embedFile("fixtures/tzif/asia-kathmandu-2026f.tzif"),
-    @embedFile("fixtures/tzif/asia-tokyo.tzif"),
-    @embedFile("fixtures/tzif/australia-lord-howe-2026f.tzif"),
-    @embedFile("fixtures/tzif/australia-sydney-rhel8.tzif"),
-    @embedFile("fixtures/tzif/australia-tasmania.tzif"),
-    @embedFile("fixtures/tzif/europe-dublin.tzif"),
-    @embedFile("fixtures/tzif/pacific-apia-2026f.tzif"),
-    @embedFile("fixtures/tzif/pacific-honolulu.tzif"),
-    @embedFile("fixtures/tzif/right-america-new-york.tzif"),
-    @embedFile("fixtures/tzif/test-fat.tzif"),
-    @embedFile("fixtures/tzif/test-slim.tzif"),
-    @embedFile("fixtures/tzif/utc.tzif"),
-};
+const tzif_corpus: []const []const u8 = &test_helpers.all_tzif_bytes;
 
 test "fuzz RFC 3339 parse and print round trip" {
     try testing.fuzz({}, fuzzRfc3339Parse, .{ .corpus = rfc3339_corpus });

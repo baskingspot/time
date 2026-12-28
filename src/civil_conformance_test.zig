@@ -6,27 +6,21 @@
 //! and invalid date triples.
 
 const std = @import("std");
-const fmt = std.fmt;
 const mem = std.mem;
 const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
 const IsoWeekDate = @import("civil/IsoWeekDate.zig");
 const Weekday = @import("civil/weekday.zig").Weekday;
+const test_helpers = @import("test_helpers.zig");
+const nextField = test_helpers.nextField;
+const parseNumber = test_helpers.parseNumber;
 
 const civil_days_fixture = @embedFile("fixtures/civil_days.tsv");
 const civil_extremes_fixture = @embedFile("fixtures/civil_extremes.tsv");
 const iso_weeks_fixture = @embedFile("fixtures/iso_weeks.tsv");
 const date_add_days_fixture = @embedFile("fixtures/date_add_days.tsv");
 const invalid_dates_fixture = @embedFile("fixtures/civil_invalid_dates.tsv");
-
-fn parseNumber(comptime T: type, text: []const u8) !T {
-    return fmt.parseInt(T, text, 10);
-}
-
-fn nextField(fields: anytype) ![]const u8 {
-    return fields.next() orelse return error.BadFixture;
-}
 
 test "civil day, weekday, and epoch-day vectors" {
     var lines = mem.splitScalar(u8, civil_days_fixture, '\n');

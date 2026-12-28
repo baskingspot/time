@@ -7,7 +7,7 @@
 const std = @import("std");
 const math = std.math;
 const testing = std.testing;
-const std_time = std.time;
+const time = std.time;
 
 const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
@@ -32,8 +32,8 @@ pub fn init(seconds: i64, nanoseconds: i32) !Timestamp {
         @branchHint(.cold);
         return error.InvalidNanosecond;
     }
-    const carry: i64 = @divFloor(@as(i64, nanoseconds), std_time.ns_per_s);
-    const rem: i32 = @intCast(@mod(@as(i64, nanoseconds), std_time.ns_per_s));
+    const carry: i64 = @divFloor(@as(i64, nanoseconds), time.ns_per_s);
+    const rem: i32 = @intCast(@mod(@as(i64, nanoseconds), time.ns_per_s));
     const secs = math.add(i64, seconds, carry) catch {
         @branchHint(.cold);
         return error.OutOfRange;
@@ -54,38 +54,38 @@ pub fn fromSeconds(seconds: i64) !Timestamp {
 }
 
 pub fn fromMilliseconds(milliseconds: i64) !Timestamp {
-    const secs = @divFloor(milliseconds, std_time.ms_per_s);
+    const secs = @divFloor(milliseconds, time.ms_per_s);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
     }
-    const rem: i32 = @intCast(@mod(milliseconds, std_time.ms_per_s));
-    return .{ .seconds = secs, .nanoseconds = rem * std_time.ns_per_ms };
+    const rem: i32 = @intCast(@mod(milliseconds, time.ms_per_s));
+    return .{ .seconds = secs, .nanoseconds = rem * time.ns_per_ms };
 }
 
 pub fn fromMicroseconds(microseconds: i64) !Timestamp {
-    const secs = @divFloor(microseconds, std_time.us_per_s);
+    const secs = @divFloor(microseconds, time.us_per_s);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
     }
-    const rem: i32 = @intCast(@mod(microseconds, std_time.us_per_s));
-    return .{ .seconds = secs, .nanoseconds = rem * std_time.ns_per_us };
+    const rem: i32 = @intCast(@mod(microseconds, time.us_per_s));
+    return .{ .seconds = secs, .nanoseconds = rem * time.ns_per_us };
 }
 
 pub fn fromNanoseconds(nanoseconds: i128) !Timestamp {
-    const secs = @divFloor(nanoseconds, std_time.ns_per_s);
+    const secs = @divFloor(nanoseconds, time.ns_per_s);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
     }
-    const rem: i32 = @intCast(@mod(nanoseconds, std_time.ns_per_s));
+    const rem: i32 = @intCast(@mod(nanoseconds, time.ns_per_s));
     return .{ .seconds = @intCast(secs), .nanoseconds = rem };
 }
 
 /// Returns this instant as nanoseconds since the Unix epoch.
 pub fn toNanoseconds(self: Timestamp) i128 {
-    return @as(i128, self.seconds) * std_time.ns_per_s + self.nanoseconds;
+    return @as(i128, self.seconds) * time.ns_per_s + self.nanoseconds;
 }
 
 /// Converts this instant to the civil time at the given offset.
@@ -94,15 +94,15 @@ pub fn toNanoseconds(self: Timestamp) i128 {
 /// supported offset on either side of the civil range.
 pub fn toDateTime(self: Timestamp, offset: Offset) DateTime {
     const local = self.seconds + @as(i64, offset.seconds);
-    const epoch_day = @divFloor(local, std_time.s_per_day);
-    const second_of_day = @mod(local, std_time.s_per_day);
+    const epoch_day = @divFloor(local, time.s_per_day);
+    const second_of_day = @mod(local, time.s_per_day);
     const nanos: u32 = @intCast(self.nanoseconds);
     return datetimeFromEpochParts(@intCast(epoch_day), @intCast(second_of_day), nanos);
 }
 
 /// Converts a civil time at the given offset to an instant.
 pub fn fromDateTime(dt: DateTime, offset: Offset) !Timestamp {
-    const local = @as(i64, dt.date.toUnixEpochDay()) * std_time.s_per_day +
+    const local = @as(i64, dt.date.toUnixEpochDay()) * time.s_per_day +
         dt.time.toSecondOfDay();
     const secs = local - @as(i64, offset.seconds);
     if (secs < min.seconds or secs > max.seconds) {

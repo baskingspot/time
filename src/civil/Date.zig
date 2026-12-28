@@ -4,7 +4,7 @@ const std = @import("std");
 const math = std.math;
 const Random = std.Random;
 const testing = std.testing;
-const std_time = std.time;
+const time = std.time;
 
 const SignedDuration = @import("../SignedDuration.zig");
 const Span = @import("../Span.zig");
@@ -185,8 +185,8 @@ pub fn checkedAdd(self: Date, span: Span) !Date {
     const day: u8 = @min(self.day, calendar.daysInMonth(year, month));
     const date: Date = .{ .year = year, .month = month, .day = day };
 
-    const secs = @divTrunc(span.timeNanoseconds(), std_time.ns_per_s);
-    const time_days = @divTrunc(secs, std_time.s_per_day);
+    const secs = @divTrunc(span.timeNanoseconds(), time.ns_per_s);
+    const time_days = @divTrunc(secs, time.s_per_day);
     const day_offset: i128 = @as(i128, span.weeks) * 7 + span.days + time_days;
     return date.addDaysI128(day_offset);
 }
@@ -198,7 +198,7 @@ pub fn checkedSub(self: Date, span: Span) !Date {
 
 /// Add an exact duration, using only its whole days.
 pub fn checkedAddDuration(self: Date, duration: SignedDuration) !Date {
-    const days = @divTrunc(duration.asSeconds(), std_time.s_per_day);
+    const days = @divTrunc(duration.asSeconds(), time.s_per_day);
     return self.addDaysI128(days);
 }
 

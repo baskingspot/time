@@ -3,7 +3,7 @@
 const std = @import("std");
 const math = std.math;
 const testing = std.testing;
-const std_time = std.time;
+const time = std.time;
 
 const RoundMode = @import("round_mode.zig").RoundMode;
 const Unit = @import("unit.zig").Unit;
@@ -24,7 +24,7 @@ pub const max: SignedDuration = .{ .seconds = math.maxInt(i64), .nanoseconds = 9
 pub fn init(seconds: i64, nanoseconds: i32) !SignedDuration {
     var secs = seconds;
     var nanos = nanoseconds;
-    const ns_per_s_i32: i32 = std_time.ns_per_s;
+    const ns_per_s_i32: i32 = time.ns_per_s;
     if (nanos <= -ns_per_s_i32 or nanos >= ns_per_s_i32) {
         const carry: i64 = @divTrunc(nanos, ns_per_s_i32);
         const rest: i32 = @rem(nanos, ns_per_s_i32);
@@ -49,39 +49,39 @@ pub fn fromSeconds(seconds: i64) SignedDuration {
 
 pub fn fromMilliseconds(milliseconds: i64) SignedDuration {
     return .{
-        .seconds = @divTrunc(milliseconds, std_time.ms_per_s),
-        .nanoseconds = @intCast(@rem(milliseconds, std_time.ms_per_s) * std_time.ns_per_ms),
+        .seconds = @divTrunc(milliseconds, time.ms_per_s),
+        .nanoseconds = @intCast(@rem(milliseconds, time.ms_per_s) * time.ns_per_ms),
     };
 }
 
 pub fn fromMicroseconds(microseconds: i64) SignedDuration {
     return .{
-        .seconds = @divTrunc(microseconds, std_time.us_per_s),
-        .nanoseconds = @intCast(@rem(microseconds, std_time.us_per_s) * std_time.ns_per_us),
+        .seconds = @divTrunc(microseconds, time.us_per_s),
+        .nanoseconds = @intCast(@rem(microseconds, time.us_per_s) * time.ns_per_us),
     };
 }
 
 pub fn fromNanoseconds(nanoseconds: i64) SignedDuration {
     return .{
-        .seconds = @divTrunc(nanoseconds, std_time.ns_per_s),
-        .nanoseconds = @intCast(@rem(nanoseconds, std_time.ns_per_s)),
+        .seconds = @divTrunc(nanoseconds, time.ns_per_s),
+        .nanoseconds = @intCast(@rem(nanoseconds, time.ns_per_s)),
     };
 }
 
 pub fn fromNanosecondsI128(nanoseconds: i128) !SignedDuration {
-    const secs = @divTrunc(nanoseconds, std_time.ns_per_s);
+    const secs = @divTrunc(nanoseconds, time.ns_per_s);
     if (secs < min.seconds or secs > max.seconds) return error.OutOfRange;
-    const nanos = @rem(nanoseconds, std_time.ns_per_s);
+    const nanos = @rem(nanoseconds, time.ns_per_s);
     return .{ .seconds = @intCast(secs), .nanoseconds = @intCast(nanos) };
 }
 
 pub fn fromMinutes(minutes: i64) !SignedDuration {
-    const secs = math.mul(i64, minutes, std_time.s_per_min) catch return error.OutOfRange;
+    const secs = math.mul(i64, minutes, time.s_per_min) catch return error.OutOfRange;
     return .{ .seconds = secs, .nanoseconds = 0 };
 }
 
 pub fn fromHours(hours: i64) !SignedDuration {
-    const secs = math.mul(i64, hours, std_time.s_per_hour) catch return error.OutOfRange;
+    const secs = math.mul(i64, hours, time.s_per_hour) catch return error.OutOfRange;
     return .{ .seconds = secs, .nanoseconds = 0 };
 }
 
@@ -94,15 +94,15 @@ pub fn subsecNanoseconds(self: SignedDuration) i32 {
 }
 
 pub fn asNanoseconds(self: SignedDuration) i128 {
-    return @as(i128, self.seconds) * std_time.ns_per_s + self.nanoseconds;
+    return @as(i128, self.seconds) * time.ns_per_s + self.nanoseconds;
 }
 
 pub fn asMilliseconds(self: SignedDuration) i128 {
-    return @divTrunc(self.asNanoseconds(), std_time.ns_per_ms);
+    return @divTrunc(self.asNanoseconds(), time.ns_per_ms);
 }
 
 pub fn asMicroseconds(self: SignedDuration) i128 {
-    return @divTrunc(self.asNanoseconds(), std_time.ns_per_us);
+    return @divTrunc(self.asNanoseconds(), time.ns_per_us);
 }
 
 pub fn isZero(self: SignedDuration) bool {
@@ -206,7 +206,7 @@ test "constructors and conversions" {
     try testing.expectError(
         error.OutOfRange,
         SignedDuration.fromNanosecondsI128(
-            @as(i128, math.maxInt(i64)) * std_time.ns_per_s + std_time.ns_per_s,
+            @as(i128, math.maxInt(i64)) * time.ns_per_s + time.ns_per_s,
         ),
     );
     try testing.expectError(

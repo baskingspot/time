@@ -451,30 +451,8 @@ fn civilFromSeconds(secs: i64) DateTime {
 const testing = std.testing;
 
 test "parse every fixture" {
-    const fixtures = [_][]const u8{
-        @embedFile("../fixtures/tzif/america-boa-vista.tzif"),
-        @embedFile("../fixtures/tzif/america-new-york-2026f.tzif"),
-        @embedFile("../fixtures/tzif/america-new-york-v1.tzif"),
-        @embedFile("../fixtures/tzif/america-new-york.tzif"),
-        @embedFile("../fixtures/tzif/america-sao-paulo.tzif"),
-        @embedFile("../fixtures/tzif/america-sitka.tzif"),
-        @embedFile("../fixtures/tzif/america-st-johns.tzif"),
-        @embedFile("../fixtures/tzif/antarctica-troll.tzif"),
-        @embedFile("../fixtures/tzif/asia-jerusalem-2026f.tzif"),
-        @embedFile("../fixtures/tzif/asia-kathmandu-2026f.tzif"),
-        @embedFile("../fixtures/tzif/asia-tokyo.tzif"),
-        @embedFile("../fixtures/tzif/australia-lord-howe-2026f.tzif"),
-        @embedFile("../fixtures/tzif/australia-sydney-rhel8.tzif"),
-        @embedFile("../fixtures/tzif/australia-tasmania.tzif"),
-        @embedFile("../fixtures/tzif/europe-dublin.tzif"),
-        @embedFile("../fixtures/tzif/pacific-apia-2026f.tzif"),
-        @embedFile("../fixtures/tzif/pacific-honolulu.tzif"),
-        @embedFile("../fixtures/tzif/right-america-new-york.tzif"),
-        @embedFile("../fixtures/tzif/test-fat.tzif"),
-        @embedFile("../fixtures/tzif/test-slim.tzif"),
-        @embedFile("../fixtures/tzif/utc.tzif"),
-    };
-    for (fixtures) |bytes| {
+    const test_helpers = @import("../test_helpers.zig");
+    for (test_helpers.all_tzif_bytes) |bytes| {
         const info = try parse(testing.allocator, bytes, "fixture");
         info.release(testing.allocator);
     }
