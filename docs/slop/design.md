@@ -1,7 +1,7 @@
 # time design: milestone 1
 
-Date: 2026-12-28. Status: agreed layout; API frozen for milestone 1 unless a
-blocker shows up. Sources: `research/zeit-vs-jiff.md`, `baskingspot/ideas#31`,
+Date: 2026-12-28. Status: milestone 1 implemented. The API below matches `src/`;
+see `CHANGELOG.md` for the landed surface. Sources: `research/zeit-vs-jiff.md`, `baskingspot/ideas#31`,
 jiff `91ca39d` (`DESIGN.md` and `crates/jiff/src`), RFC 3339, RFC 8536, and
 IANA tzdata 2026f on this host (`/etc/zoneinfo`).
 
@@ -222,6 +222,8 @@ pub const Timestamp = struct {
     pub fn toNanoseconds(self: Timestamp) i128;
     pub fn toDateTime(self: Timestamp, offset: Offset) DateTime;
     pub fn fromDateTime(dt: DateTime, offset: Offset) Error!Timestamp;
+    pub fn order(self: Timestamp, other: Timestamp) std.math.Order;
+    pub fn eql(self: Timestamp, other: Timestamp) bool;
 };
 ```
 
@@ -253,11 +255,12 @@ No civil type imports `Timestamp` or `Offset`.
 
 ### Types and ownership
 
-`TimeZone` is an owned, reference-counted handle. All constructors allocate
-from the caller's `gpa` and store it inside the allocation. `clone()` returns
-a new owner (atomic increment); `deinit()` drops one owner and frees when the
-count reaches zero. Copying a handle without `clone()` is a bug. `Database`
-caches handles and returns clones; `Database.deinit()` drops its references.
+`TimeZone` is an owned handle. Fixed-offset and UTC zones are inline values
+that never allocate; TZif and POSIX zones are reference-counted heap handles
+that store the caller's `gpa` and free their arrays when the last owner goes.
+`clone()` returns a new owner (atomic increment); `deinit()` drops one owner.
+Copying a zone pointer without `clone()` is a bug. `Database` caches handles
+and returns clones; `Database.deinit()` drops its references.
 
 ```zig
 pub const Dst = enum { standard, daylight };
@@ -440,6 +443,9 @@ fields, `T`, `SS`, fraction only when nanoseconds are nonzero and with
 trailing zeros trimmed, then `Z`. A `Timestamp` whose UTC year is outside
 `0000..9999` returns `error.OutOfRange` (expanded-year printing waits for
 RFC 9557/Temporal text). Buffer too small is `error.NoSpaceLeft`.
+`formatTimestamp` also returns `error.OutOfRange` for a hand-built
+`Timestamp` whose `nanoseconds` is outside `0..=999_999_999` or whose
+`seconds` is outside `Timestamp.min..Timestamp.max`.
 
 ## Leap-second policy
 
@@ -469,6 +475,8 @@ Plain Zig error unions with named tags; no diagnostics struct in milestone 1.
 | `AmbiguousTimestamp.resolve` / `toTimestamp` | `AmbiguousGap`, `AmbiguousFold`, `OutOfRange` |
 | RFC 3339 parse | `InvalidFormat`, `InvalidDate`, `InvalidTime`, `InvalidFraction`, `InvalidOffset`, `OutOfRange` |
 | RFC 3339 print | `NoSpaceLeft`, `OutOfRange` |
+
+Every allocating constructor can also return `error.OutOfMemory`.
 
 `error.OutOfRange` is the one tag for a numeric result outside the
 representable range; constructor tags name the offending field. All arithmetic

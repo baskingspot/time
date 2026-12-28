@@ -8,3 +8,7 @@ All notable changes to time are recorded here. The format follows
 ### Added
 
 - `civil.Date`, `civil.Time`, `civil.DateTime`, `civil.Weekday`, and `civil.IsoWeekDate` validate proleptic Gregorian fields, convert to and from Unix epoch days, add and subtract days, and convert ISO week dates.
+- `Offset` validates a fixed offset from UTC in seconds, and `Timestamp` represents an instant as `i64` seconds plus `i32` nanoseconds in `Timestamp.min..Timestamp.max`.
+- `tz.TimeZone` loads TZif v1, v2, and v3 data and POSIX TZ rules, looks up offsets and civil time, and resolves gaps and folds through `AmbiguousTimestamp` and `Disambiguation` with explicit errors.
+- `tz.Database` discovers and caches system zones under an explicit root directory and environment, with no global state.
+- `fmt.rfc3339.parseTimestamp` and `fmt.rfc3339.formatTimestamp` parse and print strict RFC 3339 text into a caller buffer; second 60 is rejected and fractions are limited to nine digits.
