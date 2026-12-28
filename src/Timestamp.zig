@@ -5,6 +5,8 @@
 //! Field order therefore matches chronological order.
 
 const std = @import("std");
+const math = std.math;
+const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
@@ -26,20 +28,17 @@ const seconds_per_day: i64 = 86_400;
 const seconds_per_hour: i64 = 3_600;
 const seconds_per_minute: i64 = 60;
 
-pub const InitError = error{ InvalidNanosecond, OutOfRange };
-pub const FromError = error{OutOfRange};
-
 /// Creates a timestamp, balancing a negative nanosecond part into the
 /// preceding second. The nanosecond part must fit in one second in either
 /// direction.
-pub fn init(seconds: i64, nanoseconds: i32) InitError!Timestamp {
+pub fn init(seconds: i64, nanoseconds: i32) !Timestamp {
     if (nanoseconds < -999_999_999 or nanoseconds > 999_999_999) {
         @branchHint(.cold);
         return error.InvalidNanosecond;
     }
     const carry: i64 = @divFloor(@as(i64, nanoseconds), nanos_per_second_64);
     const rem: i32 = @intCast(@mod(@as(i64, nanoseconds), nanos_per_second_64));
-    const secs = std.math.add(i64, seconds, carry) catch {
+    const secs = math.add(i64, seconds, carry) catch {
         @branchHint(.cold);
         return error.OutOfRange;
     };
@@ -50,7 +49,7 @@ pub fn init(seconds: i64, nanoseconds: i32) InitError!Timestamp {
     return .{ .seconds = secs, .nanoseconds = rem };
 }
 
-pub fn fromSeconds(seconds: i64) FromError!Timestamp {
+pub fn fromSeconds(seconds: i64) !Timestamp {
     if (seconds < min.seconds or seconds > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
@@ -58,7 +57,7 @@ pub fn fromSeconds(seconds: i64) FromError!Timestamp {
     return .{ .seconds = seconds, .nanoseconds = 0 };
 }
 
-pub fn fromMilliseconds(milliseconds: i64) FromError!Timestamp {
+pub fn fromMilliseconds(milliseconds: i64) !Timestamp {
     const secs = @divFloor(milliseconds, 1_000);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
@@ -68,7 +67,7 @@ pub fn fromMilliseconds(milliseconds: i64) FromError!Timestamp {
     return .{ .seconds = secs, .nanoseconds = rem * 1_000_000 };
 }
 
-pub fn fromMicroseconds(microseconds: i64) FromError!Timestamp {
+pub fn fromMicroseconds(microseconds: i64) !Timestamp {
     const secs = @divFloor(microseconds, 1_000_000);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
@@ -78,7 +77,7 @@ pub fn fromMicroseconds(microseconds: i64) FromError!Timestamp {
     return .{ .seconds = secs, .nanoseconds = rem * 1_000 };
 }
 
-pub fn fromNanoseconds(nanoseconds: i128) FromError!Timestamp {
+pub fn fromNanoseconds(nanoseconds: i128) !Timestamp {
     const billion: i128 = nanos_per_second_64;
     const secs = @divFloor(nanoseconds, billion);
     if (secs < min.seconds or secs > max.seconds) {
@@ -107,7 +106,7 @@ pub fn toDateTime(self: Timestamp, offset: Offset) DateTime {
 }
 
 /// Converts a civil time at the given offset to an instant.
-pub fn fromDateTime(dt: DateTime, offset: Offset) FromError!Timestamp {
+pub fn fromDateTime(dt: DateTime, offset: Offset) !Timestamp {
     const local = @as(i64, dt.date.toUnixEpochDay()) * seconds_per_day +
         @as(i64, dt.time.hour) * seconds_per_hour +
         @as(i64, dt.time.minute) * seconds_per_minute +
@@ -121,11 +120,11 @@ pub fn fromDateTime(dt: DateTime, offset: Offset) FromError!Timestamp {
 }
 
 /// Compares two instants chronologically.
-pub fn order(self: Timestamp, other: Timestamp) std.math.Order {
+pub fn order(self: Timestamp, other: Timestamp) math.Order {
     if (self.seconds != other.seconds) {
-        return std.math.order(self.seconds, other.seconds);
+        return math.order(self.seconds, other.seconds);
     }
-    return std.math.order(self.nanoseconds, other.nanoseconds);
+    return math.order(self.nanoseconds, other.nanoseconds);
 }
 
 /// Returns true when two instants are equal.
@@ -151,14 +150,14 @@ fn timeFromSecondOfDay(second_of_day: u32, nanos: u32) Time {
 }
 
 /// Add an exact duration, returning `error.OutOfRange` outside the range.
-pub fn checkedAddDuration(self: Timestamp, duration: SignedDuration) error{OutOfRange}!Timestamp {
+pub fn checkedAddDuration(self: Timestamp, duration: SignedDuration) !Timestamp {
     const total = self.toNanoseconds() + duration.asNanoseconds();
-    return fromNanoseconds(total) catch return error.OutOfRange;
+    return fromNanoseconds(total);
 }
 
-pub fn checkedSubDuration(self: Timestamp, duration: SignedDuration) error{OutOfRange}!Timestamp {
+pub fn checkedSubDuration(self: Timestamp, duration: SignedDuration) !Timestamp {
     const total = self.toNanoseconds() - duration.asNanoseconds();
-    return fromNanoseconds(total) catch return error.OutOfRange;
+    return fromNanoseconds(total);
 }
 
 /// Elapsed time from this instant to `other`. Negative when `other` is earlier.
@@ -174,18 +173,17 @@ pub fn since(self: Timestamp, other: Timestamp) SignedDuration {
 
 test "init normalizes a negative nanosecond part" {
     const ts: Timestamp = try .init(2, -999_999_999);
-    try std.testing.expectEqual(@as(i64, 1), ts.seconds);
-    try std.testing.expectEqual(@as(i32, 1), ts.nanoseconds);
+    try testing.expectEqual(@as(i64, 1), ts.seconds);
+    try testing.expectEqual(@as(i32, 1), ts.nanoseconds);
     const neg: Timestamp = try .init(-2, 999_999_999);
-    try std.testing.expectEqual(@as(i64, -2), neg.seconds);
-    try std.testing.expectEqual(@as(i32, 999_999_999), neg.nanoseconds);
-    try std.testing.expectError(error.InvalidNanosecond, Timestamp.init(2, 1_500_000_000));
-    try std.testing.expectError(error.OutOfRange, Timestamp.init(min.seconds, -1));
-    try std.testing.expectError(error.OutOfRange, Timestamp.init(max.seconds + 1, 0));
+    try testing.expectEqual(@as(i64, -2), neg.seconds);
+    try testing.expectEqual(@as(i32, 999_999_999), neg.nanoseconds);
+    try testing.expectError(error.InvalidNanosecond, Timestamp.init(2, 1_500_000_000));
+    try testing.expectError(error.OutOfRange, Timestamp.init(min.seconds, -1));
+    try testing.expectError(error.OutOfRange, Timestamp.init(max.seconds + 1, 0));
 }
 
 test "epoch conversion round trips" {
-    const testing = std.testing;
     const dt: DateTime = try .init(1850, 1, 1, 0, 0, 0, 0);
     const offset: Offset = try .init(-17_762);
     const ts: Timestamp = try .fromDateTime(dt, offset);
@@ -200,7 +198,6 @@ test "epoch conversion round trips" {
 }
 
 test "civil and offset limits" {
-    const testing = std.testing;
     const min_dt = DateTime.min;
     const max_dt = DateTime.max;
     const min_ts: Timestamp = try .fromDateTime(min_dt, try Offset.init(-93_599));
@@ -218,7 +215,6 @@ test "civil and offset limits" {
 }
 
 test "subsecond conversions" {
-    const testing = std.testing;
     const neg_ms: Timestamp = try .fromMilliseconds(-1);
     try testing.expectEqual(@as(i64, -1), neg_ms.seconds);
     try testing.expectEqual(@as(i32, 999_000_000), neg_ms.nanoseconds);
@@ -244,14 +240,13 @@ test "time of day matches division across a full day" {
     var second: u32 = 0;
     while (second < 86_400) : (second += 1) {
         const time = timeFromSecondOfDay(second, 0);
-        try std.testing.expectEqual(@as(u8, @intCast(second / 3600)), time.hour);
-        try std.testing.expectEqual(@as(u8, @intCast((second % 3600) / 60)), time.minute);
-        try std.testing.expectEqual(@as(u8, @intCast(second % 60)), time.second);
+        try testing.expectEqual(@as(u8, @intCast(second / 3600)), time.hour);
+        try testing.expectEqual(@as(u8, @intCast((second % 3600) / 60)), time.minute);
+        try testing.expectEqual(@as(u8, @intCast(second % 60)), time.second);
     }
 }
 
 test "negative instant just before a transition" {
-    const testing = std.testing;
     const ts: Timestamp = try .init(0, -500_000_000);
     const dt = ts.toDateTime(Offset.utc);
     try testing.expectEqual(@as(i16, 1969), dt.date.year);

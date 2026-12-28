@@ -1,6 +1,7 @@
 //! A proleptic Gregorian civil date.
 
 const std = @import("std");
+const Random = std.Random;
 const testing = std.testing;
 
 const SignedDuration = @import("../SignedDuration.zig");
@@ -11,13 +12,6 @@ const IsoWeekDate = @import("IsoWeekDate.zig");
 const Weekday = @import("weekday.zig").Weekday;
 
 const Date = @This();
-
-pub const Error = error{
-    InvalidYear,
-    InvalidMonth,
-    InvalidDay,
-    OutOfRange,
-};
 
 /// Proleptic Gregorian year, `-9999..=9999`. Year 0 is 1 BCE.
 year: i16,
@@ -30,7 +24,7 @@ pub const min: Date = .{ .year = -9999, .month = 1, .day = 1 };
 pub const max: Date = .{ .year = 9999, .month = 12, .day = 31 };
 
 /// Validate and build a civil date.
-pub fn init(year: i16, month: u8, day: u8) Error!Date {
+pub fn init(year: i16, month: u8, day: u8) !Date {
     if (year < -9999 or year > 9999) return error.InvalidYear;
     if (month < 1 or month > 12) return error.InvalidMonth;
     if (day < 1 or day > calendar.daysInMonth(year, month)) return error.InvalidDay;
@@ -38,7 +32,7 @@ pub fn init(year: i16, month: u8, day: u8) Error!Date {
 }
 
 /// Build a date from days since the Unix epoch, 1970-01-01.
-pub fn fromUnixEpochDay(days: i32) Error!Date {
+pub fn fromUnixEpochDay(days: i32) !Date {
     if (days < calendar.min_epoch_day or days > calendar.max_epoch_day) {
         return error.OutOfRange;
     }
@@ -87,7 +81,7 @@ pub fn lastOfMonth(self: Date) Date {
 }
 
 /// Add days, or return `error.OutOfRange` outside `min..max`.
-pub fn checkedAddDays(self: Date, days: i32) error{OutOfRange}!Date {
+pub fn checkedAddDays(self: Date, days: i32) !Date {
     const total: i64 = @as(i64, self.toUnixEpochDay()) + days;
     if (total < calendar.min_epoch_day or total > calendar.max_epoch_day) {
         return error.OutOfRange;
@@ -97,7 +91,7 @@ pub fn checkedAddDays(self: Date, days: i32) error{OutOfRange}!Date {
 }
 
 /// Subtract days, or return `error.OutOfRange` outside `min..max`.
-pub fn checkedSubDays(self: Date, days: i32) error{OutOfRange}!Date {
+pub fn checkedSubDays(self: Date, days: i32) !Date {
     const total: i64 = @as(i64, self.toUnixEpochDay()) - days;
     if (total < calendar.min_epoch_day or total > calendar.max_epoch_day) {
         return error.OutOfRange;
@@ -107,12 +101,12 @@ pub fn checkedSubDays(self: Date, days: i32) error{OutOfRange}!Date {
 }
 
 /// The next day, or `error.OutOfRange` at `max`.
-pub fn tomorrow(self: Date) error{OutOfRange}!Date {
+pub fn tomorrow(self: Date) !Date {
     return self.checkedAddDays(1);
 }
 
 /// The previous day, or `error.OutOfRange` at `min`.
-pub fn yesterday(self: Date) error{OutOfRange}!Date {
+pub fn yesterday(self: Date) !Date {
     return self.checkedSubDays(1);
 }
 
@@ -165,7 +159,7 @@ pub fn toIsoWeekDate(self: Date) IsoWeekDate {
 
 /// Add a span. Years and months clamp the day to the month end; the
 /// time-only portion is truncated to whole civil days.
-pub fn checkedAdd(self: Date, span: Span) error{ OutOfRange, InvalidSpan }!Date {
+pub fn checkedAdd(self: Date, span: Span) !Date {
     try span.validate();
     if (span.isZero()) return self;
     const months_i128: i128 = @as(i128, span.years) * 12 + span.months;
@@ -190,31 +184,31 @@ pub fn checkedAdd(self: Date, span: Span) error{ OutOfRange, InvalidSpan }!Date 
     if (total_day < calendar.min_epoch_day or total_day > calendar.max_epoch_day) {
         return error.OutOfRange;
     }
-    return fromUnixEpochDay(@intCast(total_day)) catch return error.OutOfRange;
+    return fromUnixEpochDay(@intCast(total_day));
 }
 
-pub fn checkedSub(self: Date, span: Span) error{ OutOfRange, InvalidSpan }!Date {
+pub fn checkedSub(self: Date, span: Span) !Date {
     const negated = try span.checkedNeg();
     return self.checkedAdd(negated);
 }
 
 /// Add an exact duration, using only its whole days.
-pub fn checkedAddDuration(self: Date, duration: SignedDuration) error{OutOfRange}!Date {
+pub fn checkedAddDuration(self: Date, duration: SignedDuration) !Date {
     const days = @divTrunc(duration.asSeconds(), 86_400);
     const total: i128 = @as(i128, self.toUnixEpochDay()) + days;
     if (total < calendar.min_epoch_day or total > calendar.max_epoch_day) {
         return error.OutOfRange;
     }
-    return fromUnixEpochDay(@intCast(total)) catch return error.OutOfRange;
+    return fromUnixEpochDay(@intCast(total));
 }
 
-pub fn checkedSubDuration(self: Date, duration: SignedDuration) error{OutOfRange}!Date {
-    const negated = duration.checkedNeg() catch return error.OutOfRange;
+pub fn checkedSubDuration(self: Date, duration: SignedDuration) !Date {
+    const negated = try duration.checkedNeg();
     return self.checkedAddDuration(negated);
 }
 
 /// Difference from this date to `other`, using units up to `largest`.
-pub fn untilSpan(self: Date, other: Date, largest: Unit) error{ InvalidUnit, OutOfRange }!Span {
+pub fn untilSpan(self: Date, other: Date, largest: Unit) !Span {
     if (@backingInt(largest) < @backingInt(Unit.day)) return error.InvalidUnit;
     if (self.year == other.year and self.month == other.month and self.day == other.day) return .{};
     if (largest == .day or largest == .week) {
@@ -230,7 +224,7 @@ pub fn untilSpan(self: Date, other: Date, largest: Unit) error{ InvalidUnit, Out
 }
 
 /// Difference from `other` to this date, using units up to `largest`.
-pub fn sinceSpan(self: Date, other: Date, largest: Unit) error{ InvalidUnit, OutOfRange }!Span {
+pub fn sinceSpan(self: Date, other: Date, largest: Unit) !Span {
     return other.untilSpan(self, largest);
 }
 
@@ -434,7 +428,7 @@ test "Joffe ISO week conversion matches the day-of-year reference" {
         try testing.expectEqual(isoWeekDateReference(date), date.toIsoWeekDate());
     }
 
-    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    var prng: Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
     var i: u32 = 0;
     while (i < 20_000) : (i += 1) {

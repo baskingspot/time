@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const time = std.time;
 
 pub const Unit = enum(u8) {
     nanosecond = 0,
@@ -27,10 +28,10 @@ pub const Unit = enum(u8) {
             .microsecond => 1_000,
             .millisecond => 1_000_000,
             .second => 1_000_000_000,
-            .minute => 60 * std.time.ns_per_s,
-            .hour => 3600 * std.time.ns_per_s,
-            .day => 86_400 * std.time.ns_per_s,
-            .week => 7 * 86_400 * std.time.ns_per_s,
+            .minute => 60 * time.ns_per_s,
+            .hour => 3600 * time.ns_per_s,
+            .day => 86_400 * time.ns_per_s,
+            .week => 7 * 86_400 * time.ns_per_s,
             .month, .year => null,
         };
     }

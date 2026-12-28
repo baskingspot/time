@@ -6,6 +6,8 @@
 //! and invalid date triples.
 
 const std = @import("std");
+const fmt = std.fmt;
+const mem = std.mem;
 const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
@@ -19,7 +21,7 @@ const date_add_days_fixture = @embedFile("fixtures/date_add_days.tsv");
 const invalid_dates_fixture = @embedFile("fixtures/civil_invalid_dates.tsv");
 
 fn parseNumber(comptime T: type, text: []const u8) !T {
-    return std.fmt.parseInt(T, text, 10);
+    return fmt.parseInt(T, text, 10);
 }
 
 fn nextField(fields: anytype) ![]const u8 {
@@ -27,11 +29,11 @@ fn nextField(fields: anytype) ![]const u8 {
 }
 
 test "civil day, weekday, and epoch-day vectors" {
-    var lines = std.mem.splitScalar(u8, civil_days_fixture, '\n');
+    var lines = mem.splitScalar(u8, civil_days_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const year = try parseNumber(i16, try nextField(&fields));
         const month = try parseNumber(u8, try nextField(&fields));
         const day = try parseNumber(u8, try nextField(&fields));
@@ -50,11 +52,11 @@ test "civil day, weekday, and epoch-day vectors" {
 }
 
 test "civil extreme bounds and ISO week dates" {
-    var lines = std.mem.splitScalar(u8, civil_extremes_fixture, '\n');
+    var lines = mem.splitScalar(u8, civil_extremes_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const year = try parseNumber(i16, try nextField(&fields));
         const month = try parseNumber(u8, try nextField(&fields));
         const day = try parseNumber(u8, try nextField(&fields));
@@ -80,11 +82,11 @@ test "civil extreme bounds and ISO week dates" {
 }
 
 test "ISO week date vectors" {
-    var lines = std.mem.splitScalar(u8, iso_weeks_fixture, '\n');
+    var lines = mem.splitScalar(u8, iso_weeks_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const year = try parseNumber(i16, try nextField(&fields));
         const month = try parseNumber(u8, try nextField(&fields));
         const day = try parseNumber(u8, try nextField(&fields));
@@ -110,11 +112,11 @@ test "ISO week date vectors" {
 }
 
 test "date arithmetic vectors" {
-    var lines = std.mem.splitScalar(u8, date_add_days_fixture, '\n');
+    var lines = mem.splitScalar(u8, date_add_days_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const year = try parseNumber(i16, try nextField(&fields));
         const month = try parseNumber(u8, try nextField(&fields));
         const day = try parseNumber(u8, try nextField(&fields));
@@ -138,20 +140,20 @@ test "date arithmetic vectors" {
 }
 
 test "invalid date triples map to the field error" {
-    var lines = std.mem.splitScalar(u8, invalid_dates_fixture, '\n');
+    var lines = mem.splitScalar(u8, invalid_dates_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const year = try parseNumber(i16, try nextField(&fields));
         const month = try parseNumber(u8, try nextField(&fields));
         const day = try parseNumber(u8, try nextField(&fields));
         const expected_name = try nextField(&fields);
         try testing.expect(fields.next() == null);
 
-        const expected = if (std.mem.eql(u8, expected_name, "InvalidYear"))
+        const expected = if (mem.eql(u8, expected_name, "InvalidYear"))
             error.InvalidYear
-        else if (std.mem.eql(u8, expected_name, "InvalidMonth"))
+        else if (mem.eql(u8, expected_name, "InvalidMonth"))
             error.InvalidMonth
         else
             error.InvalidDay;

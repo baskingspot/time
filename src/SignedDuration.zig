@@ -1,16 +1,13 @@
 //! A signed, exact duration with second and nanosecond precision.
 
 const std = @import("std");
+const math = std.math;
 const testing = std.testing;
 
 const RoundMode = @import("round_mode.zig").RoundMode;
 const Unit = @import("unit.zig").Unit;
 
 const SignedDuration = @This();
-
-pub const Error = error{OutOfRange};
-pub const RoundError = error{ InvalidUnit, InvalidIncrement, OutOfRange };
-pub const DivError = error{ OutOfRange, DivisionByZero };
 
 const billion: i64 = 1_000_000_000;
 
@@ -20,19 +17,19 @@ seconds: i64,
 nanoseconds: i32,
 
 pub const zero: SignedDuration = .{ .seconds = 0, .nanoseconds = 0 };
-pub const min: SignedDuration = .{ .seconds = std.math.minInt(i64), .nanoseconds = -999_999_999 };
-pub const max: SignedDuration = .{ .seconds = std.math.maxInt(i64), .nanoseconds = 999_999_999 };
+pub const min: SignedDuration = .{ .seconds = math.minInt(i64), .nanoseconds = -999_999_999 };
+pub const max: SignedDuration = .{ .seconds = math.maxInt(i64), .nanoseconds = 999_999_999 };
 
 /// Build a duration from seconds and nanoseconds, balancing any nanosecond
 /// overflow and aligning the signs.
-pub fn init(seconds: i64, nanoseconds: i32) Error!SignedDuration {
+pub fn init(seconds: i64, nanoseconds: i32) !SignedDuration {
     var secs = seconds;
     var nanos = nanoseconds;
     const billion_i32: i32 = 1_000_000_000;
     if (nanos <= -billion_i32 or nanos >= billion_i32) {
         const carry: i64 = @divTrunc(nanos, billion_i32);
         const rest: i32 = @rem(nanos, billion_i32);
-        secs = std.math.add(i64, secs, carry) catch return error.OutOfRange;
+        secs = math.add(i64, secs, carry) catch return error.OutOfRange;
         nanos = rest;
     }
     if (nanos != 0 and secs != 0 and ((secs < 0) != (nanos < 0))) {
@@ -72,20 +69,20 @@ pub fn fromNanoseconds(nanoseconds: i64) SignedDuration {
     };
 }
 
-pub fn fromNanosecondsI128(nanoseconds: i128) Error!SignedDuration {
+pub fn fromNanosecondsI128(nanoseconds: i128) !SignedDuration {
     const secs = @divTrunc(nanoseconds, billion);
     if (secs < min.seconds or secs > max.seconds) return error.OutOfRange;
     const nanos = @rem(nanoseconds, billion);
     return .{ .seconds = @intCast(secs), .nanoseconds = @intCast(nanos) };
 }
 
-pub fn fromMinutes(minutes: i64) Error!SignedDuration {
-    const secs = std.math.mul(i64, minutes, 60) catch return error.OutOfRange;
+pub fn fromMinutes(minutes: i64) !SignedDuration {
+    const secs = math.mul(i64, minutes, 60) catch return error.OutOfRange;
     return .{ .seconds = secs, .nanoseconds = 0 };
 }
 
-pub fn fromHours(hours: i64) Error!SignedDuration {
-    const secs = std.math.mul(i64, hours, 3600) catch return error.OutOfRange;
+pub fn fromHours(hours: i64) !SignedDuration {
+    const secs = math.mul(i64, hours, 3600) catch return error.OutOfRange;
     return .{ .seconds = secs, .nanoseconds = 0 };
 }
 
@@ -119,35 +116,35 @@ pub fn signum(self: SignedDuration) i8 {
     return 0;
 }
 
-pub fn order(self: SignedDuration, other: SignedDuration) std.math.Order {
-    if (self.seconds != other.seconds) return std.math.order(self.seconds, other.seconds);
-    return std.math.order(self.nanoseconds, other.nanoseconds);
+pub fn order(self: SignedDuration, other: SignedDuration) math.Order {
+    if (self.seconds != other.seconds) return math.order(self.seconds, other.seconds);
+    return math.order(self.nanoseconds, other.nanoseconds);
 }
 
 pub fn eql(self: SignedDuration, other: SignedDuration) bool {
     return self.seconds == other.seconds and self.nanoseconds == other.nanoseconds;
 }
 
-pub fn checkedNeg(self: SignedDuration) Error!SignedDuration {
-    if (self.seconds == std.math.minInt(i64)) return error.OutOfRange;
+pub fn checkedNeg(self: SignedDuration) !SignedDuration {
+    if (self.seconds == math.minInt(i64)) return error.OutOfRange;
     return .{ .seconds = -self.seconds, .nanoseconds = -self.nanoseconds };
 }
 
-pub fn checkedAdd(self: SignedDuration, other: SignedDuration) Error!SignedDuration {
+pub fn checkedAdd(self: SignedDuration, other: SignedDuration) !SignedDuration {
     return fromNanosecondsI128(self.asNanoseconds() + other.asNanoseconds());
 }
 
-pub fn checkedSub(self: SignedDuration, other: SignedDuration) Error!SignedDuration {
+pub fn checkedSub(self: SignedDuration, other: SignedDuration) !SignedDuration {
     return fromNanosecondsI128(self.asNanoseconds() - other.asNanoseconds());
 }
 
-pub fn checkedMul(self: SignedDuration, rhs: i32) Error!SignedDuration {
+pub fn checkedMul(self: SignedDuration, rhs: i32) !SignedDuration {
     return fromNanosecondsI128(self.asNanoseconds() * rhs);
 }
 
-pub fn checkedDiv(self: SignedDuration, rhs: i32) DivError!SignedDuration {
+pub fn checkedDiv(self: SignedDuration, rhs: i32) !SignedDuration {
     if (rhs == 0) return error.DivisionByZero;
-    return fromNanosecondsI128(@divTrunc(self.asNanoseconds(), rhs)) catch return error.OutOfRange;
+    return fromNanosecondsI128(@divTrunc(self.asNanoseconds(), rhs));
 }
 
 /// Round to a multiple of `increment` of `unit`. Units larger than an hour
@@ -157,12 +154,12 @@ pub fn round(
     unit: Unit,
     increment: i64,
     mode: RoundMode,
-) RoundError!SignedDuration {
+) !SignedDuration {
     if (@backingInt(unit) > @backingInt(Unit.hour)) return error.InvalidUnit;
     if (increment < 1 or increment > 1_000_000_000) return error.InvalidIncrement;
     const unit_ns: i128 = unit.toNanoseconds().?;
     const rounded = mode.roundI128(self.asNanoseconds(), unit_ns * increment);
-    return fromNanosecondsI128(rounded) catch return error.OutOfRange;
+    return fromNanosecondsI128(rounded);
 }
 
 test "init balances and aligns signs" {
@@ -185,7 +182,7 @@ test "init balances and aligns signs" {
     );
     try testing.expectError(
         error.OutOfRange,
-        SignedDuration.init(std.math.maxInt(i64), 2_000_000_000),
+        SignedDuration.init(math.maxInt(i64), 2_000_000_000),
     );
 }
 
@@ -209,11 +206,11 @@ test "constructors and conversions" {
     );
     try testing.expectError(
         error.OutOfRange,
-        SignedDuration.fromNanosecondsI128(@as(i128, std.math.maxInt(i64)) * billion + billion),
+        SignedDuration.fromNanosecondsI128(@as(i128, math.maxInt(i64)) * billion + billion),
     );
     try testing.expectError(
         error.OutOfRange,
-        SignedDuration.fromMinutes(@divTrunc(std.math.maxInt(i64), 60) + 1),
+        SignedDuration.fromMinutes(@divTrunc(math.maxInt(i64), 60) + 1),
     );
 }
 
@@ -228,7 +225,7 @@ test "arithmetic" {
     try testing.expectError(error.DivisionByZero, a.checkedDiv(0));
     try testing.expectError(error.OutOfRange, SignedDuration.min.checkedNeg());
     try testing.expectEqual(
-        std.math.Order.lt,
+        math.Order.lt,
         SignedDuration.fromSeconds(-1).order(SignedDuration.fromSeconds(1)),
     );
     try testing.expect(SignedDuration.fromSeconds(1).eql(SignedDuration.fromSeconds(1)));

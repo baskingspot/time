@@ -13,8 +13,6 @@ const Weekday = @import("weekday.zig").Weekday;
 
 const DateTime = @This();
 
-pub const Error = Date.Error || Time.Error;
-
 date: Date,
 time: Time,
 
@@ -30,7 +28,7 @@ pub fn init(
     minute: u8,
     second: u8,
     nanosecond: u32,
-) Error!DateTime {
+) !DateTime {
     return .{
         .date = try .init(year, month, day),
         .time = try .init(hour, minute, second, nanosecond),
@@ -58,18 +56,18 @@ pub fn endOfDay(self: DateTime) DateTime {
 }
 
 /// Add civil days, keeping the time of day.
-pub fn checkedAddDays(self: DateTime, days: i32) error{OutOfRange}!DateTime {
+pub fn checkedAddDays(self: DateTime, days: i32) !DateTime {
     return .{ .date = try self.date.checkedAddDays(days), .time = self.time };
 }
 
 /// Subtract civil days, keeping the time of day.
-pub fn checkedSubDays(self: DateTime, days: i32) error{OutOfRange}!DateTime {
+pub fn checkedSubDays(self: DateTime, days: i32) !DateTime {
     return .{ .date = try self.date.checkedSubDays(days), .time = self.time };
 }
 
 /// Add a span. Calendar units apply to the date with clamping; time units
 /// add to the clock and carry whole days into the date.
-pub fn checkedAdd(self: DateTime, span: Span) error{ OutOfRange, InvalidSpan }!DateTime {
+pub fn checkedAdd(self: DateTime, span: Span) !DateTime {
     try span.validate();
     if (span.isZero()) return self;
     const calendar_part = span.onlyCalendar();
@@ -87,12 +85,12 @@ pub fn checkedAdd(self: DateTime, span: Span) error{ OutOfRange, InvalidSpan }!D
     return .{ .date = date, .time = time };
 }
 
-pub fn checkedSub(self: DateTime, span: Span) error{ OutOfRange, InvalidSpan }!DateTime {
+pub fn checkedSub(self: DateTime, span: Span) !DateTime {
     const negated = try span.checkedNeg();
     return self.checkedAdd(negated);
 }
 
-pub fn checkedAddDuration(self: DateTime, duration: SignedDuration) error{OutOfRange}!DateTime {
+pub fn checkedAddDuration(self: DateTime, duration: SignedDuration) !DateTime {
     const sum = timeNsOfDay(self.time) + duration.asNanoseconds();
     const leftover_days = @divFloor(sum, ns_per_day);
     const time = timeFromTod(@mod(sum, ns_per_day));
@@ -100,36 +98,33 @@ pub fn checkedAddDuration(self: DateTime, duration: SignedDuration) error{OutOfR
     return .{ .date = date, .time = time };
 }
 
-pub fn checkedSubDuration(self: DateTime, duration: SignedDuration) error{OutOfRange}!DateTime {
-    const negated = duration.checkedNeg() catch return error.OutOfRange;
+pub fn checkedSubDuration(self: DateTime, duration: SignedDuration) !DateTime {
+    const negated = try duration.checkedNeg();
     return self.checkedAddDuration(negated);
 }
 
 /// Difference from this datetime to `other`, balanced from `largest` down.
-pub fn until(self: DateTime, other: DateTime, largest: Unit) error{ InvalidUnit, OutOfRange }!Span {
+pub fn until(self: DateTime, other: DateTime, largest: Unit) !Span {
     const self_ns = civilNs(self);
     const other_ns = civilNs(other);
     const sign = signOf128(other_ns - self_ns);
     if (sign == 0) return .{};
     if (@backingInt(largest) <= @backingInt(Unit.day)) {
-        return Feb.fromInvariant(largest, other_ns - self_ns);
+        return Span.fromInvariantNs(largest, other_ns - self_ns);
     }
     var tdiff = timeNsOfDay(other.time) - timeNsOfDay(self.time);
     var date2 = other.date;
     if (tdiff != 0 and signOf128(tdiff) != sign) {
         if (sign > 0) {
-            date2 = date2.yesterday() catch return error.OutOfRange;
+            date2 = try date2.yesterday();
             tdiff += ns_per_day;
         } else {
-            date2 = date2.tomorrow() catch return error.OutOfRange;
+            date2 = try date2.tomorrow();
             tdiff -= ns_per_day;
         }
     }
-    const date_span = self.date.untilSpan(date2, largest) catch |err| switch (err) {
-        error.InvalidUnit => return error.InvalidUnit,
-        error.OutOfRange => return error.OutOfRange,
-    };
-    var result = Feb.fromInvariant(.hour, tdiff) catch return error.OutOfRange;
+    const date_span = try self.date.untilSpan(date2, largest);
+    var result: Span = try .fromInvariantNs(.hour, tdiff);
     result.years = date_span.years;
     result.months = date_span.months;
     result.weeks = date_span.weeks;
@@ -137,18 +132,9 @@ pub fn until(self: DateTime, other: DateTime, largest: Unit) error{ InvalidUnit,
     return result;
 }
 
-pub fn since(self: DateTime, other: DateTime, largest: Unit) error{ InvalidUnit, OutOfRange }!Span {
+pub fn since(self: DateTime, other: DateTime, largest: Unit) !Span {
     return other.until(self, largest);
 }
-
-const Feb = struct {
-    fn fromInvariant(unit: Unit, ns: i128) error{ InvalidUnit, OutOfRange }!Span {
-        return Span.fromInvariantNs(unit, ns) catch |err| switch (err) {
-            error.OutOfRange => return error.OutOfRange,
-            else => return error.InvalidUnit,
-        };
-    }
-};
 
 const ns_per_second: i128 = 1_000_000_000;
 const ns_per_day: i128 = 86_400 * ns_per_second;
@@ -188,14 +174,14 @@ fn signOf128(value: i128) i8 {
     return 0;
 }
 
-fn addDaysI128(date: Date, days: i128) error{OutOfRange}!Date {
+fn addDaysI128(date: Date, days: i128) !Date {
     const total = @as(i128, date.toUnixEpochDay()) + days;
     if (total < @as(i128, calendar.min_epoch_day) or
         total > @as(i128, calendar.max_epoch_day))
     {
         return error.OutOfRange;
     }
-    return Date.fromUnixEpochDay(@intCast(total)) catch return error.OutOfRange;
+    return Date.fromUnixEpochDay(@intCast(total));
 }
 
 test "init validates date and time" {

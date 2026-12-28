@@ -18,7 +18,7 @@ pub const Weekday = enum(u8) {
     }
 
     /// Convert a Monday-based offset, `0..=6`, to a weekday.
-    pub fn fromMondayZeroOffset(offset: u8) error{InvalidWeekday}!Weekday {
+    pub fn fromMondayZeroOffset(offset: u8) !Weekday {
         return switch (offset) {
             0 => .monday,
             1 => .tuesday,
@@ -37,7 +37,7 @@ pub const Weekday = enum(u8) {
     }
 
     /// Convert a Sunday-based offset, `0..=6`, to a weekday.
-    pub fn fromSundayZeroOffset(offset: u8) error{InvalidWeekday}!Weekday {
+    pub fn fromSundayZeroOffset(offset: u8) !Weekday {
         return switch (offset) {
             0 => .sunday,
             1 => .monday,

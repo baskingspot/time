@@ -2,6 +2,9 @@
 //! with Span and SignedDuration, and Date/DateTime until with largest units.
 
 const std = @import("std");
+const fmt = std.fmt;
+const mem = std.mem;
+const meta = std.meta;
 const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
@@ -18,27 +21,17 @@ fn nextField(fields: anytype) ![]const u8 {
 }
 
 fn parseNumber(comptime T: type, text: []const u8) !T {
-    return std.fmt.parseInt(T, text, 10);
+    return fmt.parseInt(T, text, 10);
 }
 
 fn parseUnit(text: []const u8) !Unit {
-    if (std.mem.eql(u8, text, "year")) return .year;
-    if (std.mem.eql(u8, text, "month")) return .month;
-    if (std.mem.eql(u8, text, "week")) return .week;
-    if (std.mem.eql(u8, text, "day")) return .day;
-    if (std.mem.eql(u8, text, "hour")) return .hour;
-    if (std.mem.eql(u8, text, "minute")) return .minute;
-    if (std.mem.eql(u8, text, "second")) return .second;
-    if (std.mem.eql(u8, text, "millisecond")) return .millisecond;
-    if (std.mem.eql(u8, text, "microsecond")) return .microsecond;
-    if (std.mem.eql(u8, text, "nanosecond")) return .nanosecond;
-    return error.BadFixture;
+    return meta.stringToEnum(Unit, text) orelse error.BadFixture;
 }
 
 fn parseError(name: []const u8) anyerror {
-    if (std.mem.eql(u8, name, "OutOfRange")) return error.OutOfRange;
-    if (std.mem.eql(u8, name, "InvalidSpan")) return error.InvalidSpan;
-    if (std.mem.eql(u8, name, "InvalidUnit")) return error.InvalidUnit;
+    if (mem.eql(u8, name, "OutOfRange")) return error.OutOfRange;
+    if (mem.eql(u8, name, "InvalidSpan")) return error.InvalidSpan;
+    if (mem.eql(u8, name, "InvalidUnit")) return error.InvalidUnit;
     return error.BadFixture;
 }
 
@@ -76,7 +69,7 @@ fn parseDateTimeText(text: []const u8) !DateTime {
 
 fn parseSpanText(text: []const u8) !Span {
     var values: [10]i64 = undefined;
-    var fields = std.mem.splitScalar(u8, text, ',');
+    var fields = mem.splitScalar(u8, text, ',');
     for (&values) |*value| {
         value.* = try parseNumber(i64, try nextField(&fields));
     }
@@ -96,7 +89,7 @@ fn parseSpanText(text: []const u8) !Span {
 }
 
 fn parseDurationText(text: []const u8) !SignedDuration {
-    const colon = std.mem.findScalar(u8, text, ':') orelse return error.BadFixture;
+    const colon = mem.findScalar(u8, text, ':') orelse return error.BadFixture;
     const duration: SignedDuration = .{
         .seconds = try parseNumber(i64, text[0..colon]),
         .nanoseconds = try parseNumber(i32, text[colon + 1 ..]),
@@ -105,11 +98,11 @@ fn parseDurationText(text: []const u8) !SignedDuration {
 }
 
 test "Date and DateTime arithmetic vectors" {
-    var lines = std.mem.splitScalar(u8, civil_add_fixture, '\n');
+    var lines = mem.splitScalar(u8, civil_add_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const kind = try nextField(&fields);
         const op = try nextField(&fields);
         const input_text = try nextField(&fields);
@@ -118,28 +111,28 @@ test "Date and DateTime arithmetic vectors" {
         const expected_span = try nextField(&fields);
         const expected_text = try nextField(&fields);
         try testing.expect(fields.next() == null);
-        const expected_kind = if (std.mem.eql(u8, expected_error, "-")) "ok" else "err";
+        const expected_kind = if (mem.eql(u8, expected_error, "-")) "ok" else "err";
         try testing.expectEqualStrings(expected_kind, kind);
         _ = expected_span;
 
-        const is_date = std.mem.startsWith(u8, op, "date_");
+        const is_date = mem.startsWith(u8, op, "date_");
         if (is_date) {
             const input = try parseDateText(input_text);
-            if (std.mem.eql(u8, op, "date_add_span") or std.mem.eql(u8, op, "date_sub_span")) {
+            if (mem.eql(u8, op, "date_add_span") or mem.eql(u8, op, "date_sub_span")) {
                 const span = try parseSpanText(span_text);
-                const result = if (std.mem.eql(u8, op, "date_add_span"))
+                const result = if (mem.eql(u8, op, "date_add_span"))
                     input.checkedAdd(span)
                 else
                     input.checkedSub(span);
-                if (std.mem.eql(u8, expected_error, "-")) {
+                if (mem.eql(u8, expected_error, "-")) {
                     try testing.expectEqual(try parseDateText(expected_text), try result);
                 } else {
                     try testing.expectError(parseError(expected_error), result);
                 }
-            } else if (std.mem.eql(u8, op, "date_add_duration")) {
+            } else if (mem.eql(u8, op, "date_add_duration")) {
                 const duration = try parseDurationText(span_text);
                 const result = input.checkedAddDuration(duration);
-                if (std.mem.eql(u8, expected_error, "-")) {
+                if (mem.eql(u8, expected_error, "-")) {
                     try testing.expectEqual(try parseDateText(expected_text), try result);
                 } else {
                     try testing.expectError(parseError(expected_error), result);
@@ -149,21 +142,21 @@ test "Date and DateTime arithmetic vectors" {
             }
         } else {
             const input = try parseDateTimeText(input_text);
-            if (std.mem.eql(u8, op, "dt_add_span") or std.mem.eql(u8, op, "dt_sub_span")) {
+            if (mem.eql(u8, op, "dt_add_span") or mem.eql(u8, op, "dt_sub_span")) {
                 const span = try parseSpanText(span_text);
-                const result = if (std.mem.eql(u8, op, "dt_add_span"))
+                const result = if (mem.eql(u8, op, "dt_add_span"))
                     input.checkedAdd(span)
                 else
                     input.checkedSub(span);
-                if (std.mem.eql(u8, expected_error, "-")) {
+                if (mem.eql(u8, expected_error, "-")) {
                     try testing.expectEqual(try parseDateTimeText(expected_text), try result);
                 } else {
                     try testing.expectError(parseError(expected_error), result);
                 }
-            } else if (std.mem.eql(u8, op, "dt_add_duration")) {
+            } else if (mem.eql(u8, op, "dt_add_duration")) {
                 const duration = try parseDurationText(span_text);
                 const result = input.checkedAddDuration(duration);
-                if (std.mem.eql(u8, expected_error, "-")) {
+                if (mem.eql(u8, expected_error, "-")) {
                     try testing.expectEqual(try parseDateTimeText(expected_text), try result);
                 } else {
                     try testing.expectError(parseError(expected_error), result);
@@ -178,11 +171,11 @@ test "Date and DateTime arithmetic vectors" {
 }
 
 test "Date and DateTime until vectors" {
-    var lines = std.mem.splitScalar(u8, civil_until_fixture, '\n');
+    var lines = mem.splitScalar(u8, civil_until_fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const kind = try nextField(&fields);
         const op = try nextField(&fields);
         const input_text = try nextField(&fields);
@@ -191,15 +184,15 @@ test "Date and DateTime until vectors" {
         const expected_error = try nextField(&fields);
         const expected_span = try nextField(&fields);
         try testing.expect(fields.next() == null);
-        const expected_kind = if (std.mem.eql(u8, expected_error, "-")) "ok" else "err";
+        const expected_kind = if (mem.eql(u8, expected_error, "-")) "ok" else "err";
         try testing.expectEqualStrings(expected_kind, kind);
 
         const largest = try parseUnit(largest_text);
-        if (std.mem.eql(u8, op, "date_until")) {
+        if (mem.eql(u8, op, "date_until")) {
             const d1 = try parseDateText(input_text);
             const d2 = try parseDateText(other_text);
             const result = d1.untilSpan(d2, largest);
-            if (std.mem.eql(u8, expected_error, "-")) {
+            if (mem.eql(u8, expected_error, "-")) {
                 try testing.expectEqual(try parseSpanText(expected_span), try result);
                 const reverse = d2.untilSpan(d1, largest);
                 const got_reverse = try reverse;
@@ -207,11 +200,11 @@ test "Date and DateTime until vectors" {
             } else {
                 try testing.expectError(parseError(expected_error), result);
             }
-        } else if (std.mem.eql(u8, op, "dt_until")) {
+        } else if (mem.eql(u8, op, "dt_until")) {
             const d1 = try parseDateTimeText(input_text);
             const d2 = try parseDateTimeText(other_text);
             const result = d1.until(d2, largest);
-            if (std.mem.eql(u8, expected_error, "-")) {
+            if (mem.eql(u8, expected_error, "-")) {
                 try testing.expectEqual(try parseSpanText(expected_span), try result);
             } else {
                 try testing.expectError(parseError(expected_error), result);

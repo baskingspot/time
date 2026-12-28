@@ -200,7 +200,7 @@ test "fuzz RFC 9557 parse and print" {
     var db: Database = try .init(testing.allocator, testing.io, .{
         .dir = "src/fixtures/zoneinfo",
     });
-    defer db.deinit();
+    defer db.deinit(testing.allocator);
     try testing.fuzz(&db, fuzzRfc9557, .{ .corpus = rfc9557_corpus });
 }
 
@@ -215,7 +215,13 @@ fn fuzzRfc9557(db: *Database, smith: *testing.Smith) !void {
         3 => options.offset_conflict = .prefer_offset,
         else => {},
     }
-    var zdt = rfc9557.parseZonedDateTime(db, input_buf[0..length], options) catch return;
+    var zdt = rfc9557.parseZonedDateTime(
+        db,
+        testing.allocator,
+        testing.io,
+        input_buf[0..length],
+        options,
+    ) catch return;
     defer zdt.deinit();
     const zone_offset = zdt.zone.toOffset(zdt.timestamp);
     try testing.expectEqual(zdt.offset.seconds, zone_offset.seconds);
@@ -227,7 +233,13 @@ fn fuzzRfc9557(db: *Database, smith: *testing.Smith) !void {
         try testing.expectEqual(error.OutOfRange, err);
         return;
     };
-    var reparsed = rfc9557.parseZonedDateTime(db, printed, .{}) catch return;
+    var reparsed = rfc9557.parseZonedDateTime(
+        db,
+        testing.allocator,
+        testing.io,
+        printed,
+        .{},
+    ) catch return;
     defer reparsed.deinit();
     const want_seconds = zdt.timestamp.seconds;
     const want_nanos = zdt.timestamp.nanoseconds;

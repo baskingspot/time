@@ -1,6 +1,8 @@
 //! An instant together with the time zone and offset that give it civil time.
 
 const std = @import("std");
+const math = std.math;
+const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
@@ -27,10 +29,6 @@ datetime: DateTime,
 /// release a value.
 zone: TimeZone,
 
-pub const Error = error{ AmbiguousGap, AmbiguousFold, OutOfRange, OutOfMemory };
-
-pub const DayError = error{OutOfRange};
-
 /// Builds a zoned datetime from an instant. Clones `zone`.
 pub fn init(timestamp: Timestamp, zone: TimeZone) ZonedDateTime {
     const offset = zone.toOffset(timestamp);
@@ -47,7 +45,7 @@ pub fn fromDateTime(
     dt: DateTime,
     zone: TimeZone,
     disambiguation: Disambiguation,
-) error{ AmbiguousGap, AmbiguousFold, OutOfRange }!ZonedDateTime {
+) !ZonedDateTime {
     const amb = zone.toAmbiguousTimestamp(dt);
     const ts = try amb.resolve(disambiguation);
     return init(ts, zone);
@@ -99,54 +97,52 @@ pub fn eql(self: ZonedDateTime, other: ZonedDateTime) bool {
 }
 
 /// Orders two zoned datetimes by instant.
-pub fn order(self: ZonedDateTime, other: ZonedDateTime) std.math.Order {
+pub fn order(self: ZonedDateTime, other: ZonedDateTime) math.Order {
     return self.timestamp.order(other.timestamp);
 }
 
 /// Returns midnight at the start of this civil date in this zone.
-pub fn startOfDay(self: ZonedDateTime) DayError!ZonedDateTime {
+pub fn startOfDay(self: ZonedDateTime) !ZonedDateTime {
     const dt: DateTime = .fromParts(self.datetime.date, Time.min);
     return self.atResolved(dt);
 }
 
 /// Returns the same civil time on the next civil date, resolved with
 /// compatible disambiguation.
-pub fn tomorrow(self: ZonedDateTime) DayError!ZonedDateTime {
-    const next_date = self.datetime.date.tomorrow() catch {
-        @branchHint(.cold);
-        return error.OutOfRange;
-    };
+pub fn tomorrow(self: ZonedDateTime) !ZonedDateTime {
+    const next_date = try self.datetime.date.tomorrow();
     return self.atResolved(DateTime.fromParts(next_date, self.datetime.time));
 }
 
 /// Returns the same civil time on the previous civil date, resolved with
 /// compatible disambiguation.
-pub fn yesterday(self: ZonedDateTime) DayError!ZonedDateTime {
-    const prev_date = self.datetime.date.yesterday() catch {
-        @branchHint(.cold);
-        return error.OutOfRange;
-    };
+pub fn yesterday(self: ZonedDateTime) !ZonedDateTime {
+    const prev_date = try self.datetime.date.yesterday();
     return self.atResolved(DateTime.fromParts(prev_date, self.datetime.time));
 }
 
 /// Returns the same civil time on the first day of this civil month.
-pub fn firstOfMonth(self: ZonedDateTime) DayError!ZonedDateTime {
+pub fn firstOfMonth(self: ZonedDateTime) !ZonedDateTime {
     const first = self.datetime.date.firstOfMonth();
     return self.atResolved(DateTime.fromParts(first, self.datetime.time));
 }
 
 /// Returns the same civil time on the last day of this civil month.
-pub fn lastOfMonth(self: ZonedDateTime) DayError!ZonedDateTime {
+pub fn lastOfMonth(self: ZonedDateTime) !ZonedDateTime {
     const last = self.datetime.date.lastOfMonth();
     return self.atResolved(DateTime.fromParts(last, self.datetime.time));
 }
 
-fn atResolved(self: ZonedDateTime, dt: DateTime) DayError!ZonedDateTime {
-    const ts = self.zone.toTimestamp(dt, .compatible) catch |err| switch (err) {
+fn atResolved(self: ZonedDateTime, dt: DateTime) !ZonedDateTime {
+    const ts = try compatibleTimestamp(self.zone, dt);
+    return init(ts, self.zone);
+}
+
+fn compatibleTimestamp(zone: TimeZone, dt: DateTime) !Timestamp {
+    return zone.toTimestamp(dt, .compatible) catch |err| switch (err) {
         error.OutOfRange => return error.OutOfRange,
         error.AmbiguousGap, error.AmbiguousFold => unreachable,
     };
-    return init(ts, self.zone);
 }
 
 /// Adds a span of time. Calendar units apply to the civil datetime first and
@@ -154,34 +150,19 @@ fn atResolved(self: ZonedDateTime, dt: DateTime) DayError!ZonedDateTime {
 pub fn checkedAddSpan(
     self: ZonedDateTime,
     span: Span,
-) error{ OutOfRange, InvalidSpan }!ZonedDateTime {
-    span.validate() catch {
-        @branchHint(.cold);
-        return error.InvalidSpan;
-    };
+) !ZonedDateTime {
+    try span.validate();
     const calendar = span.onlyCalendar();
     const time_part = span.onlyTime();
     if (calendar.isZero()) {
-        const duration = timePartDuration(time_part) catch |err| switch (err) {
-            error.OutOfRange => return error.OutOfRange,
-            error.InvalidSpan => return error.InvalidSpan,
-        };
+        const duration = try timePartDuration(time_part);
         return self.checkedAddDuration(duration);
     }
-    const dt = self.datetime.checkedAdd(calendar) catch |err| switch (err) {
-        error.OutOfRange => return error.OutOfRange,
-        error.InvalidSpan => return error.InvalidSpan,
-    };
-    const resolved = self.zone.toTimestamp(dt, .compatible) catch |err| switch (err) {
-        error.OutOfRange => return error.OutOfRange,
-        error.AmbiguousGap, error.AmbiguousFold => unreachable,
-    };
+    const dt = try self.datetime.checkedAdd(calendar);
+    const resolved = try compatibleTimestamp(self.zone, dt);
     if (time_part.isZero()) return init(resolved, self.zone);
-    const duration = timePartDuration(time_part) catch |err| switch (err) {
-        error.OutOfRange => return error.OutOfRange,
-        error.InvalidSpan => return error.InvalidSpan,
-    };
-    const ts = resolved.checkedAddDuration(duration) catch return error.OutOfRange;
+    const duration = try timePartDuration(time_part);
+    const ts = try resolved.checkedAddDuration(duration);
     return init(ts, self.zone);
 }
 
@@ -189,11 +170,8 @@ pub fn checkedAddSpan(
 pub fn checkedSubSpan(
     self: ZonedDateTime,
     span: Span,
-) error{ OutOfRange, InvalidSpan }!ZonedDateTime {
-    const negated = span.checkedNeg() catch |err| switch (err) {
-        error.OutOfRange => return error.OutOfRange,
-        error.InvalidSpan => return error.InvalidSpan,
-    };
+) !ZonedDateTime {
+    const negated = try span.checkedNeg();
     return self.checkedAddSpan(negated);
 }
 
@@ -201,8 +179,8 @@ pub fn checkedSubSpan(
 pub fn checkedAddDuration(
     self: ZonedDateTime,
     duration: SignedDuration,
-) error{OutOfRange}!ZonedDateTime {
-    const ts = self.timestamp.checkedAddDuration(duration) catch return error.OutOfRange;
+) !ZonedDateTime {
+    const ts = try self.timestamp.checkedAddDuration(duration);
     return init(ts, self.zone);
 }
 
@@ -210,8 +188,8 @@ pub fn checkedAddDuration(
 pub fn checkedSubDuration(
     self: ZonedDateTime,
     duration: SignedDuration,
-) error{OutOfRange}!ZonedDateTime {
-    const ts = self.timestamp.checkedSubDuration(duration) catch return error.OutOfRange;
+) !ZonedDateTime {
+    const ts = try self.timestamp.checkedSubDuration(duration);
     return init(ts, self.zone);
 }
 
@@ -233,7 +211,7 @@ pub fn until(
     self: ZonedDateTime,
     other: ZonedDateTime,
     largest: Unit,
-) error{ InvalidUnit, OutOfRange, DifferentTimeZones }!Span {
+) !Span {
     if (@backingInt(largest) < @backingInt(Unit.day)) {
         const duration = self.timestamp.until(other.timestamp);
         return spanFromDuration(duration, largest);
@@ -259,17 +237,14 @@ pub fn until(
         const against = compareTimestamp(other.timestamp, mid.timestamp);
         if (!borrow_for_gap and against != -sign) break;
         const delta: i32 = -@as(i32, sign);
-        end_date = end_date.checkedAddDays(delta) catch return error.OutOfRange;
+        end_date = try end_date.checkedAddDays(delta);
         const next_mid = try self.intermediateAt(end_date);
         mid.deinit();
         mid = next_mid;
     }
     const remainder = mid.timestamp.until(other.timestamp);
     const time_span = try spanFromDuration(remainder, .hour);
-    const date_span = self.datetime.date.untilSpan(end_date, largest) catch |err| switch (err) {
-        error.InvalidUnit => return error.InvalidUnit,
-        error.OutOfRange => return error.OutOfRange,
-    };
+    const date_span = try self.datetime.date.untilSpan(end_date, largest);
     return .{
         .years = date_span.years,
         .months = date_span.months,
@@ -289,14 +264,14 @@ pub fn since(
     self: ZonedDateTime,
     other: ZonedDateTime,
     largest: Unit,
-) error{ InvalidUnit, OutOfRange, DifferentTimeZones }!Span {
+) !Span {
     return other.until(self, largest);
 }
 
 fn intermediateAt(
     self: ZonedDateTime,
     target_date: Date,
-) error{OutOfRange}!ZonedDateTime {
+) !ZonedDateTime {
     const current = self.datetime.date;
     if (target_date.year == current.year and target_date.month == current.month and
         target_date.day == current.day)
@@ -304,24 +279,21 @@ fn intermediateAt(
         return self.clone();
     }
     const dt: DateTime = .fromParts(target_date, self.datetime.time);
-    return ZonedDateTime.fromDateTime(dt, self.zone, .compatible) catch |err| switch (err) {
-        error.OutOfRange => return error.OutOfRange,
-        error.AmbiguousGap, error.AmbiguousFold => unreachable,
-    };
+    return self.atResolved(dt);
 }
 
-fn timePartDuration(span: Span) error{ OutOfRange, InvalidSpan }!SignedDuration {
+fn timePartDuration(span: Span) !SignedDuration {
     return span.toDuration(.{}) catch |err| switch (err) {
         error.OutOfRange => error.OutOfRange,
         error.InvalidSpan => error.InvalidSpan,
-        error.InvalidUnit, error.InvalidIncrement, error.RelativeRequired => unreachable,
+        error.RelativeRequired => unreachable,
     };
 }
 
-fn spanFromDuration(duration: SignedDuration, largest: Unit) error{OutOfRange}!Span {
+fn spanFromDuration(duration: SignedDuration, largest: Unit) !Span {
     return Span.fromInvariantNs(largest, duration.asNanoseconds()) catch |err| switch (err) {
         error.OutOfRange => error.OutOfRange,
-        else => unreachable,
+        error.InvalidUnit => unreachable,
     };
 }
 
@@ -355,7 +327,7 @@ fn compareDateTime(a: DateTime, b: DateTime) i8 {
 }
 
 /// Returns the last instant of this civil date in this zone.
-pub fn endOfDay(self: ZonedDateTime) DayError!ZonedDateTime {
+pub fn endOfDay(self: ZonedDateTime) !ZonedDateTime {
     const dt: DateTime = .fromParts(self.datetime.date, Time.max);
     const amb = self.zone.toAmbiguousTimestamp(dt);
     const chosen: Offset = switch (amb.offset) {
@@ -363,12 +335,11 @@ pub fn endOfDay(self: ZonedDateTime) DayError!ZonedDateTime {
         .gap => |value| value.after,
         .fold => |value| value.after,
     };
-    const ts = Timestamp.fromDateTime(dt, chosen) catch return error.OutOfRange;
+    const ts: Timestamp = try .fromDateTime(dt, chosen);
     return init(ts, self.zone);
 }
 
 test "init and accessors" {
-    const testing = std.testing;
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
     defer zone.deinit();
@@ -392,7 +363,6 @@ test "init and accessors" {
 }
 
 test "fromDateTime resolves gaps and folds" {
-    const testing = std.testing;
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
     defer zone.deinit();
@@ -430,7 +400,6 @@ test "fromDateTime resolves gaps and folds" {
 }
 
 test "start and end of day across an ambiguous midnight" {
-    const testing = std.testing;
     // Pacific/Apia skipped 2011-12-30 entirely.
     const bytes = @embedFile("fixtures/tzif/pacific-apia-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
@@ -452,7 +421,6 @@ test "start and end of day across an ambiguous midnight" {
 }
 
 test "day steps keep wall time across DST" {
-    const testing = std.testing;
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
     defer zone.deinit();
@@ -489,7 +457,6 @@ test "day steps keep wall time across DST" {
 }
 
 test "start and end of day at a midnight gap" {
-    const testing = std.testing;
     // America/Sao_Paulo started DST at midnight on 2018-11-04: the clock
     // jumped from 00:00 to 01:00.
     const bytes = @embedFile("fixtures/tzif/america-sao-paulo.tzif");
@@ -517,7 +484,6 @@ test "start and end of day at a midnight gap" {
 }
 
 test "withTimeZone keeps the instant" {
-    const testing = std.testing;
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const tokyo_bytes = @embedFile("fixtures/tzif/asia-tokyo.tzif");
     const ny: TimeZone = try .fromTzif(testing.allocator, ny_bytes);
@@ -535,7 +501,6 @@ test "withTimeZone keeps the instant" {
 }
 
 test "add span keeps civil time across DST" {
-    const testing = std.testing;
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
     defer zone.deinit();
@@ -608,7 +573,6 @@ test "add span keeps civil time across DST" {
 }
 
 test "add duration and fold arithmetic" {
-    const testing = std.testing;
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
     defer zone.deinit();
@@ -644,7 +608,6 @@ test "add duration and fold arithmetic" {
 }
 
 test "zoned until and since" {
-    const testing = std.testing;
     const bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const zone: TimeZone = try .fromTzif(testing.allocator, bytes);
     defer zone.deinit();
@@ -697,7 +660,6 @@ test "zoned until and since" {
 }
 
 test "zoned until requires equivalent zones for calendar units" {
-    const testing = std.testing;
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const tokyo_bytes = @embedFile("fixtures/tzif/asia-tokyo.tzif");
     const ny: TimeZone = try .fromTzif(testing.allocator, ny_bytes);
@@ -723,7 +685,6 @@ test "zoned until requires equivalent zones for calendar units" {
 }
 
 test "until matches jiff across folds, gaps, and a skipped day" {
-    const testing = std.testing;
     const ny_bytes = @embedFile("fixtures/tzif/america-new-york-2026f.tzif");
     const ny: TimeZone = try .fromTzif(testing.allocator, ny_bytes);
     defer ny.deinit();

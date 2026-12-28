@@ -7,7 +7,10 @@
 //! range.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const debug = std.debug;
+const math = std.math;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 
 const Date = @import("../civil/Date.zig");
 const DateTime = @import("../civil/DateTime.zig");
@@ -16,14 +19,6 @@ const Offset = @import("../Offset.zig");
 const Timestamp = @import("../Timestamp.zig");
 const Posix = @import("Posix.zig");
 const ZoneInfo = @import("ZoneInfo.zig");
-
-pub const ParseError = error{
-    OutOfMemory,
-    InvalidTzif,
-    UnsupportedTzifVersion,
-    InvalidFooter,
-    InvalidPosixTz,
-};
 
 const Header = struct {
     version: u8,
@@ -55,7 +50,7 @@ const max_offset_seconds: i32 = 93_599;
 const domain_min: i64 = Timestamp.min.seconds;
 const domain_max: i64 = Timestamp.max.seconds;
 
-pub fn parse(gpa: Allocator, bytes: []const u8, name: ?[]const u8) ParseError!*ZoneInfo {
+pub fn parse(gpa: Allocator, bytes: []const u8, name: ?[]const u8) !*ZoneInfo {
     const header32 = try parseHeader(bytes, 0, false);
     if (header32.version == 0) {
         const block = try validateBlock(bytes, header32, 4);
@@ -74,12 +69,12 @@ pub fn parse(gpa: Allocator, bytes: []const u8, name: ?[]const u8) ParseError!*Z
     return build(gpa, header64, block64, 8, footer.posix, name);
 }
 
-fn parseHeader(bytes: []const u8, offset: usize, require_v2: bool) ParseError!Header {
+fn parseHeader(bytes: []const u8, offset: usize, require_v2: bool) !Header {
     if (offset > bytes.len or bytes.len - offset < 44) {
         @branchHint(.cold);
         return error.InvalidTzif;
     }
-    if (!std.mem.eql(u8, bytes[offset .. offset + 4], "TZif")) {
+    if (!mem.eql(u8, bytes[offset .. offset + 4], "TZif")) {
         @branchHint(.cold);
         return error.InvalidTzif;
     }
@@ -115,7 +110,7 @@ fn parseHeader(bytes: []const u8, offset: usize, require_v2: bool) ParseError!He
     return header;
 }
 
-fn blockLen(header: Header, time_size: u8) ParseError!usize {
+fn blockLen(header: Header, time_size: u8) !usize {
     const total: u64 = @as(u64, header.timecnt) * time_size +
         header.timecnt +
         @as(u64, header.typecnt) * 6 +
@@ -123,14 +118,14 @@ fn blockLen(header: Header, time_size: u8) ParseError!usize {
         @as(u64, header.leapcnt) * (time_size + 4) +
         header.isstdcnt +
         header.isutcnt;
-    if (total > std.math.maxInt(usize)) {
+    if (total > math.maxInt(usize)) {
         @branchHint(.cold);
         return error.InvalidTzif;
     }
     return @intCast(total);
 }
 
-fn validateBlock(bytes: []const u8, header: Header, time_size: u8) ParseError!Block {
+fn validateBlock(bytes: []const u8, header: Header, time_size: u8) !Block {
     const len = try blockLen(header, time_size);
     if (header.body > bytes.len or len > bytes.len - header.body) {
         @branchHint(.cold);
@@ -191,7 +186,7 @@ fn validateBlock(bytes: []const u8, header: Header, time_size: u8) ParseError!Bl
             @branchHint(.cold);
             return error.InvalidTzif;
         }
-        if (std.mem.findScalar(u8, designations[idx..], 0) == null) {
+        if (mem.findScalar(u8, designations[idx..], 0) == null) {
             @branchHint(.cold);
             return error.InvalidTzif;
         }
@@ -230,7 +225,7 @@ fn validateBlock(bytes: []const u8, header: Header, time_size: u8) ParseError!Bl
     };
 }
 
-fn validateLeapSeconds(leap: []const u8, count: u32, time_size: u8) ParseError!void {
+fn validateLeapSeconds(leap: []const u8, count: u32, time_size: u8) !void {
     const record_len: usize = @as(usize, time_size) + 4;
     var prev_occur: i64 = 0;
     var prev_corr: i32 = 0;
@@ -261,18 +256,18 @@ fn validateLeapSeconds(leap: []const u8, count: u32, time_size: u8) ParseError!v
     }
 }
 
-fn parseFooter(bytes: []const u8, offset: usize) ParseError!Footer {
+fn parseFooter(bytes: []const u8, offset: usize) !Footer {
     if (offset >= bytes.len or bytes[offset] != '\n') {
         @branchHint(.cold);
         return error.InvalidFooter;
     }
     const rest = bytes[offset + 1 ..];
-    const rel = std.mem.findScalar(u8, rest, '\n') orelse {
+    const rel = mem.findScalar(u8, rest, '\n') orelse {
         @branchHint(.cold);
         return error.InvalidFooter;
     };
     const tz_bytes = rest[0..rel];
-    if (std.mem.findScalar(u8, tz_bytes, 0) != null) {
+    if (mem.findScalar(u8, tz_bytes, 0) != null) {
         @branchHint(.cold);
         return error.InvalidTzif;
     }
@@ -292,7 +287,7 @@ fn build(
     time_size: u8,
     posix_in: ?Posix,
     name: ?[]const u8,
-) ParseError!*ZoneInfo {
+) !*ZoneInfo {
     const info = try ZoneInfo.create(gpa);
     errdefer info.release();
     info.version = header.version;
@@ -319,7 +314,7 @@ fn build(
         const record = block.local_types[i * 6 ..][0..6];
         const utoff = readI32(record, 0);
         const idx: usize = record[5];
-        const len = std.mem.findScalar(u8, info.designations[idx..], 0).?;
+        const len = mem.findScalar(u8, info.designations[idx..], 0).?;
         info.local_types[i] = .{
             .offset = Offset.init(utoff) catch unreachable,
             .is_dst = record[4] == 1,
@@ -343,7 +338,7 @@ fn build(
             out += 1;
         }
     }
-    std.debug.assert(out == n);
+    debug.assert(out == n);
 
     var posix_eff = posix_in;
     if (posix_eff != null and header.timecnt > 0) {
@@ -391,7 +386,7 @@ fn verifyFooterConsistency(
     block: Block,
     time_size: u8,
     posix: *const Posix,
-) ParseError!void {
+) !void {
     if (header.timecnt == 0) return;
     const last_raw = readTime(block.transitions, header.timecnt - 1, time_size);
     if (last_raw < domain_min or last_raw > domain_max) return;
@@ -405,16 +400,16 @@ fn verifyFooterConsistency(
     const abbreviation = posix.abbreviationFor(result.is_dst);
     if (result.offset.seconds != typ.offset.seconds or
         result.is_dst != typ.is_dst or
-        !std.mem.eql(u8, abbreviation, info.abbreviation(typ)))
+        !mem.eql(u8, abbreviation, info.abbreviation(typ)))
     {
         @branchHint(.cold);
         return error.InvalidTzif;
     }
 }
 
-fn productLen(count: u32, unit: u8) ParseError!usize {
+fn productLen(count: u32, unit: u8) !usize {
     const total: u64 = @as(u64, count) * unit;
-    if (total > std.math.maxInt(usize)) {
+    if (total > math.maxInt(usize)) {
         @branchHint(.cold);
         return error.InvalidTzif;
     }
@@ -430,23 +425,15 @@ fn readTime(bytes: []const u8, index: usize, time_size: u8) i64 {
 }
 
 fn readU32(bytes: []const u8, at: usize) u32 {
-    const b = bytes[at..][0..4];
-    return (@as(u32, b[0]) << 24) |
-        (@as(u32, b[1]) << 16) |
-        (@as(u32, b[2]) << 8) |
-        @as(u32, b[3]);
+    return mem.readInt(u32, bytes[at..][0..4], .big);
 }
 
 fn readI32(bytes: []const u8, at: usize) i32 {
-    return @bitCast(readU32(bytes, at));
+    return mem.readInt(i32, bytes[at..][0..4], .big);
 }
 
 fn readI64(bytes: []const u8, at: usize) i64 {
-    const b = bytes[at..][0..8];
-    const high = readU32(b[0..4], 0);
-    const low = readU32(b[4..8], 0);
-    const value: u64 = (@as(u64, high) << 32) | @as(u64, low);
-    return @bitCast(value);
+    return mem.readInt(i64, bytes[at..][0..8], .big);
 }
 
 fn civilFromSeconds(secs: i64) DateTime {
@@ -547,7 +534,7 @@ test "reject malformed TZif input" {
     // Locate the second header and the footer newline.
     var second: usize = 44;
     while (second + 4 <= ny.len) : (second += 1) {
-        if (std.mem.eql(u8, ny[second .. second + 4], "TZif")) break;
+        if (mem.eql(u8, ny[second .. second + 4], "TZif")) break;
     }
     var footer_open: usize = ny.len - 1;
     while (footer_open > 0) {

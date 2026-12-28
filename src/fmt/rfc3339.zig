@@ -5,6 +5,9 @@
 //! caller buffer. Neither allocates, does IO, or panics on any input.
 
 const std = @import("std");
+const ascii = std.ascii;
+const fmt = std.fmt;
+const mem = std.mem;
 const testing = std.testing;
 
 const Date = @import("../civil/Date.zig");
@@ -12,15 +15,6 @@ const DateTime = @import("../civil/DateTime.zig");
 const Time = @import("../civil/Time.zig");
 const Offset = @import("../Offset.zig");
 const Timestamp = @import("../Timestamp.zig");
-
-pub const Error = error{
-    InvalidFormat,
-    InvalidDate,
-    InvalidTime,
-    InvalidFraction,
-    InvalidOffset,
-    OutOfRange,
-};
 
 /// The civil fields, offset, and offset-unknown marker of an RFC 3339
 /// date-time. `offset_unknown` is true for `Z`/`z` and `-00:00`, whose local
@@ -36,7 +30,7 @@ pub const Parts = struct {
 /// The grammar is `YYYY-MM-DD[Tt]HH:MM:SS[.fraction](Z|z|+HH:MM|-HH:MM)` over
 /// the whole input. A fraction has one to nine digits. Second 60 is rejected.
 /// This does not range-check the instant against `Timestamp`.
-pub fn parseDateTimeParts(input: []const u8) Error!Parts {
+pub fn parseDateTimeParts(input: []const u8) !Parts {
     // The shortest valid timestamp is `YYYY-MM-DDTHH:MM:SSZ`, 20 bytes. Every
     // separator before the fraction is at a fixed offset, so grammar errors
     // are found before any semantic validation.
@@ -45,12 +39,12 @@ pub fn parseDateTimeParts(input: []const u8) Error!Parts {
     if (input[10] != 'T' and input[10] != 't') return error.InvalidFormat;
     if (input[13] != ':' or input[16] != ':') return error.InvalidFormat;
 
-    const year = parseDigits(input[0..4]) catch return error.InvalidFormat;
-    const month = parseDigits(input[5..7]) catch return error.InvalidFormat;
-    const day = parseDigits(input[8..10]) catch return error.InvalidFormat;
-    const hour = parseDigits(input[11..13]) catch return error.InvalidFormat;
-    const minute = parseDigits(input[14..16]) catch return error.InvalidFormat;
-    const second = parseDigits(input[17..19]) catch return error.InvalidFormat;
+    const year = try parseDigits(input[0..4]);
+    const month = try parseDigits(input[5..7]);
+    const day = try parseDigits(input[8..10]);
+    const hour = try parseDigits(input[11..13]);
+    const minute = try parseDigits(input[14..16]);
+    const second = try parseDigits(input[17..19]);
 
     var index: usize = 19;
     var fraction: []const u8 = "";
@@ -58,7 +52,7 @@ pub fn parseDateTimeParts(input: []const u8) Error!Parts {
     if (index < input.len and input[index] == '.') {
         index += 1;
         const start = index;
-        while (index < input.len and isDigit(input[index])) : (index += 1) {}
+        while (index < input.len and ascii.isDigit(input[index])) : (index += 1) {}
         fraction = input[start..index];
         fraction_bad = fraction.len == 0 or fraction.len > 9;
     }
@@ -73,12 +67,8 @@ pub fn parseDateTimeParts(input: []const u8) Error!Parts {
     } else if (sign_byte == '+' or sign_byte == '-') {
         if (input.len - index != 6) return error.InvalidFormat;
         if (input[index + 3] != ':') return error.InvalidFormat;
-        offset_hour = parseDigits(input[index + 1 .. index + 3]) catch {
-            return error.InvalidFormat;
-        };
-        offset_minute = parseDigits(input[index + 4 .. index + 6]) catch {
-            return error.InvalidFormat;
-        };
+        offset_hour = try parseDigits(input[index + 1 .. index + 3]);
+        offset_minute = try parseDigits(input[index + 4 .. index + 6]);
         index += 6;
     } else {
         return error.InvalidFormat;
@@ -93,18 +83,16 @@ pub fn parseDateTimeParts(input: []const u8) Error!Parts {
         offset_seconds = if (sign_byte == '-') -magnitude else magnitude;
     }
 
-    const date: Date = Date.init(@intCast(year), @intCast(month), @intCast(day)) catch {
+    const date = Date.init(@intCast(year), @intCast(month), @intCast(day)) catch {
         return error.InvalidDate;
     };
-    const time: Time = Time.init(
+    const time = Time.init(
         @intCast(hour),
         @intCast(minute),
         @intCast(second),
         nanosFromFraction(fraction),
-    ) catch {
-        return error.InvalidTime;
-    };
-    const offset: Offset = Offset.init(offset_seconds) catch return error.InvalidOffset;
+    ) catch return error.InvalidTime;
+    const offset = Offset.init(offset_seconds) catch return error.InvalidOffset;
     const offset_unknown = sign_byte == 'Z' or sign_byte == 'z' or
         (sign_byte == '-' and offset_seconds == 0);
     return .{
@@ -118,11 +106,9 @@ pub fn parseDateTimeParts(input: []const u8) Error!Parts {
 ///
 /// The grammar is `YYYY-MM-DD[Tt]HH:MM:SS[.fraction](Z|z|+HH:MM|-HH:MM)` over
 /// the whole input. A fraction has one to nine digits. Second 60 is rejected.
-pub fn parseTimestamp(input: []const u8) Error!Timestamp {
+pub fn parseTimestamp(input: []const u8) !Timestamp {
     const parts = try parseDateTimeParts(input);
-    return Timestamp.fromDateTime(parts.datetime, parts.offset) catch |err| switch (err) {
-        error.OutOfRange => return error.OutOfRange,
-    };
+    return Timestamp.fromDateTime(parts.datetime, parts.offset);
 }
 
 /// Format an instant as strict RFC 3339 in UTC.
@@ -133,7 +119,7 @@ pub fn parseTimestamp(input: []const u8) Error!Timestamp {
 pub fn formatTimestamp(
     ts: Timestamp,
     buf: []u8,
-) error{ NoSpaceLeft, OutOfRange }![]const u8 {
+) ![]const u8 {
     if (ts.nanoseconds < 0 or ts.nanoseconds > 999_999_999) return error.OutOfRange;
     if (ts.seconds < Timestamp.min.seconds or ts.seconds > Timestamp.max.seconds) {
         return error.OutOfRange;
@@ -182,14 +168,10 @@ pub fn formatTimestamp(
     return buf[0..index];
 }
 
-fn isDigit(byte: u8) bool {
-    return byte >= '0' and byte <= '9';
-}
-
-fn parseDigits(bytes: []const u8) error{InvalidFormat}!u32 {
+fn parseDigits(bytes: []const u8) !u32 {
     var value: u32 = 0;
     for (bytes) |byte| {
-        if (!isDigit(byte)) return error.InvalidFormat;
+        if (!ascii.isDigit(byte)) return error.InvalidFormat;
         value = value * 10 + (byte - '0');
     }
     return value;
@@ -203,37 +185,37 @@ fn nanosFromFraction(fraction: []const u8) u32 {
     return value;
 }
 
-fn writeTwo(dest: []u8, value: u8) void {
+fn writeTwo(dest: *[2]u8, value: u8) void {
     dest[0] = '0' + value / 10;
     dest[1] = '0' + value % 10;
 }
 
-fn writeFour(dest: []u8, value: u16) void {
+fn writeFour(dest: *[4]u8, value: u16) void {
     dest[0] = '0' + @as(u8, @intCast(value / 1000));
     dest[1] = '0' + @as(u8, @intCast((value / 100) % 10));
     dest[2] = '0' + @as(u8, @intCast((value / 10) % 10));
     dest[3] = '0' + @as(u8, @intCast(value % 10));
 }
 
-fn errorFromName(name: []const u8) Error {
-    if (std.mem.eql(u8, name, "InvalidFormat")) return error.InvalidFormat;
-    if (std.mem.eql(u8, name, "InvalidDate")) return error.InvalidDate;
-    if (std.mem.eql(u8, name, "InvalidTime")) return error.InvalidTime;
-    if (std.mem.eql(u8, name, "InvalidFraction")) return error.InvalidFraction;
-    if (std.mem.eql(u8, name, "InvalidOffset")) return error.InvalidOffset;
-    if (std.mem.eql(u8, name, "OutOfRange")) return error.OutOfRange;
+fn errorFromName(name: []const u8) anyerror {
+    if (mem.eql(u8, name, "InvalidFormat")) return error.InvalidFormat;
+    if (mem.eql(u8, name, "InvalidDate")) return error.InvalidDate;
+    if (mem.eql(u8, name, "InvalidTime")) return error.InvalidTime;
+    if (mem.eql(u8, name, "InvalidFraction")) return error.InvalidFraction;
+    if (mem.eql(u8, name, "InvalidOffset")) return error.InvalidOffset;
+    if (mem.eql(u8, name, "OutOfRange")) return error.OutOfRange;
     unreachable;
 }
 
 const vector_fixture = @embedFile("../fixtures/rfc3339.tsv");
 
 test "RFC 3339 conformance vectors" {
-    var lines = std.mem.splitScalar(u8, vector_fixture, '\n');
+    var lines = mem.splitScalar(u8, vector_fixture, '\n');
     var ok_count: usize = 0;
     var error_count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const kind = fields.next() orelse return error.BadFixture;
         const expected_error = fields.next() orelse return error.BadFixture;
         const seconds_text = fields.next() orelse return error.BadFixture;
@@ -242,14 +224,14 @@ test "RFC 3339 conformance vectors" {
         const input = fields.next() orelse return error.BadFixture;
         try testing.expect(fields.next() == null);
 
-        if (std.mem.eql(u8, kind, "ok")) {
+        if (mem.eql(u8, kind, "ok")) {
             const ts: Timestamp = try parseTimestamp(input);
-            const seconds = try std.fmt.parseInt(i64, seconds_text, 10);
-            const nanos = try std.fmt.parseInt(i32, nanos_text, 10);
+            const seconds = try fmt.parseInt(i64, seconds_text, 10);
+            const nanos = try fmt.parseInt(i32, nanos_text, 10);
             try testing.expectEqual(seconds, ts.seconds);
             try testing.expectEqual(nanos, ts.nanoseconds);
             var buf: [64]u8 = undefined;
-            if (std.mem.eql(u8, canonical, "-")) {
+            if (mem.eql(u8, canonical, "-")) {
                 try testing.expectError(error.OutOfRange, formatTimestamp(ts, &buf));
             } else {
                 const printed = try formatTimestamp(ts, &buf);

@@ -1,6 +1,7 @@
 //! An ISO 8601 week date.
 
 const std = @import("std");
+const Random = std.Random;
 const testing = std.testing;
 
 const calendar = @import("calendar.zig");
@@ -8,13 +9,6 @@ const Date = @import("Date.zig");
 const Weekday = @import("weekday.zig").Weekday;
 
 const IsoWeekDate = @This();
-
-pub const Error = error{
-    InvalidYear,
-    InvalidWeek,
-    InvalidWeekday,
-    OutOfRange,
-};
 
 /// ISO week-numbering year, `-9999..=9999`.
 year: i16,
@@ -27,7 +21,7 @@ pub const min: IsoWeekDate = .{ .year = -9999, .week = 1, .weekday = .monday };
 pub const max: IsoWeekDate = .{ .year = 9999, .week = 52, .weekday = .friday };
 
 /// Validate and build an ISO week date.
-pub fn init(year: i16, week: u8, weekday: Weekday) Error!IsoWeekDate {
+pub fn init(year: i16, week: u8, weekday: Weekday) !IsoWeekDate {
     if (year < -9999 or year > 9999) return error.InvalidYear;
     if (week < 1 or week > 53) return error.InvalidWeek;
     if (week == 53 and !calendar.isLongIsoWeekYear(year)) return error.InvalidWeek;
@@ -128,7 +122,7 @@ test "Joffe ISO week date inverse matches the reference across centuries" {
         try testing.expectEqual(date, iso.toDateReference());
     }
 
-    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    var prng: Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
     var i: u32 = 0;
     while (i < 20_000) : (i += 1) {

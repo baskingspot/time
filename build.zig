@@ -1,4 +1,5 @@
 const std = @import("std");
+const Build = std.Build;
 
 // Although this function looks imperative, it does not perform the build
 // directly and instead it mutates the build graph (`b`) that will be then
@@ -6,7 +7,7 @@ const std = @import("std");
 // for defining build steps and express dependencies between them, allowing the
 // build runner to parallelize the build automatically (and the cache system to
 // know when a step doesn't need to be re-run).
-pub fn build(b: *std.Build) !void {
+pub fn build(b: *Build) !void {
     // Standard target options allow the person running `zig build` to choose
     // what target to build for. Here we do not override the defaults, which
     // means any target is allowed, and the default is native. Other options
@@ -50,7 +51,7 @@ pub fn build(b: *std.Build) !void {
     // the first configure pass it is not fetched yet, `dependencyLazy`
     // returns null, and the build runner fetches it and reruns this script.
     const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;
-    const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
+    const test_runner: ?Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
         .{ .path = dep.path("src/runner.zig"), .mode = .simple }
     else
         null;

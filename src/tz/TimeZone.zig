@@ -1,7 +1,8 @@
 //! A reference-counted time zone handle.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 
 const DateTime = @import("../civil/DateTime.zig");
 const Offset = @import("../Offset.zig");
@@ -35,16 +36,6 @@ const Kind = union(enum) {
 
 kind: Kind,
 
-pub const FromPosixError = error{ OutOfMemory, InvalidPosixTz };
-pub const FromTzifError = error{
-    OutOfMemory,
-    InvalidTzif,
-    UnsupportedTzifVersion,
-    InvalidFooter,
-    InvalidPosixTz,
-};
-pub const ToTimestampError = error{ AmbiguousGap, AmbiguousFold, OutOfRange };
-
 /// The UTC zone. This does not allocate.
 pub fn utc(gpa: Allocator) TimeZone {
     _ = gpa;
@@ -58,7 +49,7 @@ pub fn fixed(gpa: Allocator, offset: Offset) TimeZone {
 }
 
 /// Builds a zone from a POSIX TZ rule.
-pub fn fromPosix(gpa: Allocator, rule: []const u8) FromPosixError!TimeZone {
+pub fn fromPosix(gpa: Allocator, rule: []const u8) !TimeZone {
     const parsed: Posix = try .parse(rule);
     const info = try ZoneInfo.create(gpa);
     errdefer info.release();
@@ -88,7 +79,7 @@ pub fn fromPosix(gpa: Allocator, rule: []const u8) FromPosixError!TimeZone {
 }
 
 /// Builds a zone from raw TZif bytes. The caller's bytes are not retained.
-pub fn fromTzif(gpa: Allocator, bytes: []const u8) FromTzifError!TimeZone {
+pub fn fromTzif(gpa: Allocator, bytes: []const u8) !TimeZone {
     return .{ .kind = .{ .zone = try Tzif.parse(gpa, bytes, null) } };
 }
 
@@ -131,7 +122,7 @@ pub fn name(self: TimeZone) ?[]const u8 {
 /// name; unnamed handles compare by identity, and fixed offsets by value.
 pub fn equivalent(self: TimeZone, other: TimeZone) bool {
     if (self.name()) |a| {
-        if (other.name()) |b| return std.mem.eql(u8, a, b);
+        if (other.name()) |b| return mem.eql(u8, a, b);
     }
     return switch (self.kind) {
         .fixed => |a| switch (other.kind) {
@@ -182,7 +173,7 @@ pub fn toAmbiguousTimestamp(self: TimeZone, dt: DateTime) AmbiguousTimestamp {
 }
 
 /// Resolves a civil datetime to an instant with the given policy.
-pub fn toTimestamp(self: TimeZone, dt: DateTime, d: Disambiguation) ToTimestampError!Timestamp {
+pub fn toTimestamp(self: TimeZone, dt: DateTime, d: Disambiguation) !Timestamp {
     return self.toAmbiguousTimestamp(dt).resolve(d);
 }
 

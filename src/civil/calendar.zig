@@ -1,6 +1,8 @@
 //! Pure proleptic Gregorian calendar math.
 
 const std = @import("std");
+const debug = std.debug;
+const Random = std.Random;
 const testing = std.testing;
 const builtin = @import("builtin");
 
@@ -67,8 +69,8 @@ pub fn daysFromCivil(year: i16, month: u8, day: u8) i32 {
 /// Ben Joffe's very fast 64-bit date algorithm:
 /// https://www.benjoffe.com/fast-date-64
 pub fn civilFromDays(days: i32) Ymd {
-    std.debug.assert(days >= min_epoch_day);
-    std.debug.assert(days <= max_epoch_day);
+    debug.assert(days >= min_epoch_day);
+    debug.assert(days <= max_epoch_day);
     const scale: u64 = if (builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .arm) 1 else 32;
     return civilFromDaysScaled(scale, days);
 }
@@ -254,7 +256,7 @@ test "Joffe date conversion matches extremes and random days" {
     };
     for (extremes) |day| try checkDayAgainstReference(day);
 
-    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    var prng: Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
     var i: u32 = 0;
     while (i < 20_000) : (i += 1) {

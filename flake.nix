@@ -33,7 +33,7 @@
             ];
 
             # Project-specific tools.
-            packages = with pkgs; [ ];
+            packages = with pkgs; [ python3 ];
           };
         };
     };

@@ -1,6 +1,7 @@
 //! A span of time as a bag of calendar and clock units.
 
 const std = @import("std");
+const math = std.math;
 const testing = std.testing;
 
 const Date = @import("civil/Date.zig");
@@ -10,14 +11,6 @@ const SignedDuration = @import("SignedDuration.zig");
 const Unit = @import("unit.zig").Unit;
 
 const Span = @This();
-
-pub const Error = error{
-    OutOfRange,
-    InvalidSpan,
-    InvalidUnit,
-    RelativeRequired,
-    InvalidIncrement,
-};
 
 /// How to interpret calendar units. Civil days are 24 hours long.
 pub const Relative = union(enum) {
@@ -63,7 +56,7 @@ pub fn isZero(self: Span) bool {
         self.milliseconds == 0 and self.microseconds == 0 and self.nanoseconds == 0;
 }
 
-pub fn validate(self: Span) error{InvalidSpan}!void {
+pub fn validate(self: Span) !void {
     var positive = false;
     var negative = false;
     inline for (.{
@@ -148,7 +141,7 @@ pub fn eql(self: Span, other: Span) bool {
         self.microseconds == other.microseconds and self.nanoseconds == other.nanoseconds;
 }
 
-pub fn checkedNeg(self: Span) error{ OutOfRange, InvalidSpan }!Span {
+pub fn checkedNeg(self: Span) !Span {
     try self.validate();
     return .{
         .years = try negateField(self.years),
@@ -164,7 +157,7 @@ pub fn checkedNeg(self: Span) error{ OutOfRange, InvalidSpan }!Span {
     };
 }
 
-pub fn checkedMul(self: Span, factor: i64) error{ OutOfRange, InvalidSpan }!Span {
+pub fn checkedMul(self: Span, factor: i64) !Span {
     try self.validate();
     if (factor == 0) return .{};
     return .{
@@ -181,7 +174,7 @@ pub fn checkedMul(self: Span, factor: i64) error{ OutOfRange, InvalidSpan }!Span
     };
 }
 
-pub fn checkedAdd(self: Span, other: Span, options: AddOptions) Error!Span {
+pub fn checkedAdd(self: Span, other: Span, options: AddOptions) !Span {
     try self.validate();
     try other.validate();
     const max_unit = maxUnit(
@@ -209,12 +202,12 @@ pub fn checkedAdd(self: Span, other: Span, options: AddOptions) Error!Span {
     }
 }
 
-pub fn checkedSub(self: Span, other: Span, options: AddOptions) Error!Span {
+pub fn checkedSub(self: Span, other: Span, options: AddOptions) !Span {
     const negated = try other.checkedNeg();
     return self.checkedAdd(negated, options);
 }
 
-pub fn toDuration(self: Span, options: DurationOptions) Error!SignedDuration {
+pub fn toDuration(self: Span, options: DurationOptions) !SignedDuration {
     try self.validate();
     if (self.isZero()) return .zero;
     const largest = self.largestUnit().?;
@@ -235,7 +228,7 @@ pub fn toDuration(self: Span, options: DurationOptions) Error!SignedDuration {
     }
 }
 
-pub fn total(self: Span, unit: Unit, options: TotalOptions) Error!f64 {
+pub fn total(self: Span, unit: Unit, options: TotalOptions) !f64 {
     try self.validate();
     const largest = self.largestUnit() orelse .nanosecond;
     const max_unit = maxUnit(unit, largest);
@@ -267,7 +260,7 @@ pub fn total(self: Span, unit: Unit, options: TotalOptions) Error!f64 {
     }
 }
 
-fn totalCalendar(start: DateTime, end: DateTime, unit: Unit) Error!f64 {
+fn totalCalendar(start: DateTime, end: DateTime, unit: Unit) !f64 {
     const relspan = try start.until(end, unit);
     const sign = relspan.signum();
     if (sign == 0) return 0.0;
@@ -294,7 +287,7 @@ fn totalCalendar(start: DateTime, end: DateTime, unit: Unit) Error!f64 {
     return @as(f64, @floatFromInt(value)) + fraction * @as(f64, @floatFromInt(sign));
 }
 
-pub fn round(self: Span, options: RoundOptions) Error!Span {
+pub fn round(self: Span, options: RoundOptions) !Span {
     try self.validate();
     const smallest = options.smallest;
     const largest = options.largest orelse maxUnit(self.largestUnit() orelse .nanosecond, smallest);
@@ -337,7 +330,7 @@ fn roundCalendar(
     end: DateTime,
     largest: Unit,
     options: RoundOptions,
-) Error!Span {
+) !Span {
     const relspan = try start.until(end, largest);
     if (relspan.isZero()) return .{};
     const sign = relspan.signum();
@@ -350,7 +343,7 @@ fn roundCalendar(
         const rounded_time = mode.roundI128(time_ns, step);
         const calendar = relspan.withoutLower(.day);
         const base = try start.checkedAdd(calendar);
-        const duration = signedFromNs(rounded_time) catch return error.OutOfRange;
+        const duration = try signedFromNs(rounded_time);
         const candidate = try base.checkedAddDuration(duration);
         return start.until(candidate, largest);
     }
@@ -386,7 +379,7 @@ fn roundCalendarMonthYear(
     largest: Unit,
     sign: i8,
     options: RoundOptions,
-) Error!Span {
+) !Span {
     const smallest = options.smallest;
     var whole = relspan.withoutLower(smallest);
     const value = getField(whole, smallest);
@@ -462,11 +455,11 @@ fn fixedNs(self: Span) i128 {
         timeNs(self);
 }
 
-fn signedFromNs(ns: i128) error{OutOfRange}!SignedDuration {
-    return SignedDuration.fromNanosecondsI128(ns) catch return error.OutOfRange;
+fn signedFromNs(ns: i128) !SignedDuration {
+    return .fromNanosecondsI128(ns);
 }
 
-pub fn fromInvariantNs(largest: Unit, ns: i128) Error!Span {
+pub fn fromInvariantNs(largest: Unit, ns: i128) !Span {
     if (largest == .month or largest == .year) return error.InvalidUnit;
     if (ns == 0) return .{};
     const sign: i8 = if (ns < 0) -1 else 1;
@@ -487,7 +480,7 @@ pub fn fromInvariantNs(largest: Unit, ns: i128) Error!Span {
         const unit_ns: u128 = @intCast(unit.toNanoseconds().?);
         const value = magnitude / unit_ns;
         magnitude %= unit_ns;
-        if (value > std.math.maxInt(i64)) return error.OutOfRange;
+        if (value > math.maxInt(i64)) return error.OutOfRange;
         setField(&span, unit, @as(i64, @intCast(value)) * sign);
     }
     return span;
@@ -533,17 +526,17 @@ fn signOf(value: i128) i8 {
     return 0;
 }
 
-fn negateField(value: i64) error{OutOfRange}!i64 {
-    if (value == std.math.minInt(i64)) return error.OutOfRange;
+fn negateField(value: i64) !i64 {
+    if (value == math.minInt(i64)) return error.OutOfRange;
     return -value;
 }
 
-fn mulField(value: i64, factor: i64) error{OutOfRange}!i64 {
-    return std.math.mul(i64, value, factor) catch return error.OutOfRange;
+fn mulField(value: i64, factor: i64) !i64 {
+    return math.mul(i64, value, factor) catch return error.OutOfRange;
 }
 
-fn addField(value: i64, delta: anytype) error{OutOfRange}!i64 {
-    return std.math.add(i64, value, @as(i64, delta)) catch return error.OutOfRange;
+fn addField(value: i64, delta: anytype) !i64 {
+    return math.add(i64, value, @as(i64, delta)) catch return error.OutOfRange;
 }
 
 test "construction and sign validation" {

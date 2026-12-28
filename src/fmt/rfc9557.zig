@@ -6,6 +6,12 @@
 //! space separator, compact fields) are rejected.
 
 const std = @import("std");
+const ascii = std.ascii;
+const fmt = std.fmt;
+const Io = std.Io;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const meta = std.meta;
 const testing = std.testing;
 
 const DateTime = @import("../civil/DateTime.zig");
@@ -30,28 +36,6 @@ pub const ParseOptions = struct {
     offset_conflict: OffsetConflict = .reject,
 };
 
-pub const Error = error{
-    InvalidFormat,
-    InvalidDate,
-    InvalidTime,
-    InvalidFraction,
-    InvalidOffset,
-    InvalidAnnotation,
-    UnsupportedAnnotation,
-    MissingTimeZoneAnnotation,
-    OffsetConflict,
-    AmbiguousGap,
-    AmbiguousFold,
-    OutOfRange,
-    ZoneNotFound,
-    ZoneUnreadable,
-    InvalidTzif,
-    UnsupportedTzifVersion,
-    InvalidFooter,
-    InvalidPosixTz,
-    OutOfMemory,
-};
-
 const ZoneAnnotation = union(enum) {
     name: []const u8,
     offset: Offset,
@@ -61,10 +45,12 @@ const ZoneAnnotation = union(enum) {
 /// annotation is an IANA name; a numeric annotation builds a fixed zone.
 pub fn parseZonedDateTime(
     db: *Database,
+    gpa: Allocator,
+    io: Io,
     input: []const u8,
     options: ParseOptions,
-) Error!ZonedDateTime {
-    const bracket: usize = std.mem.findScalar(u8, input, '[') orelse {
+) !ZonedDateTime {
+    const bracket: usize = mem.findScalar(u8, input, '[') orelse {
         _ = try rfc3339.parseDateTimeParts(input);
         return error.MissingTimeZoneAnnotation;
     };
@@ -75,9 +61,9 @@ pub fn parseZonedDateTime(
     var zone: TimeZone = undefined;
     var owned = false;
     switch (annotation) {
-        .offset => |offset| zone = .fixed(db.gpa, offset),
+        .offset => |offset| zone = .fixed(gpa, offset),
         .name => |name| {
-            zone = try db.get(name);
+            zone = try db.get(gpa, io, name);
             owned = true;
         },
     }
@@ -87,9 +73,7 @@ pub fn parseZonedDateTime(
     if (parts.offset_unknown) {
         // `Z` and `-00:00` assert the UTC instant and leave the local offset
         // to the zone annotation.
-        const ts = Timestamp.fromDateTime(datetime, Offset.utc) catch {
-            return error.OutOfRange;
-        };
+        const ts: Timestamp = try .fromDateTime(datetime, Offset.utc);
         return .init(ts, zone);
     }
 
@@ -101,23 +85,17 @@ pub fn parseZonedDateTime(
             options.disambiguation,
         ),
         .always_offset => {
-            const ts = Timestamp.fromDateTime(datetime, parsed) catch {
-                return error.OutOfRange;
-            };
-            return ZonedDateTime.init(ts, zone);
+            const ts: Timestamp = try .fromDateTime(datetime, parsed);
+            return .init(ts, zone);
         },
         .reject, .prefer_offset => {
-            const candidate = Timestamp.fromDateTime(datetime, parsed) catch {
-                return error.OutOfRange;
-            };
+            const candidate: Timestamp = try .fromDateTime(datetime, parsed);
             const actual = zone.toOffset(candidate);
             if (offsetMatches(parsed, actual)) {
                 // Resolve with the zone's true offset, which can differ from
                 // the parsed minute-precision offset by a few seconds.
-                const resolved = Timestamp.fromDateTime(datetime, actual) catch {
-                    return error.OutOfRange;
-                };
-                return ZonedDateTime.init(resolved, zone);
+                const resolved: Timestamp = try .fromDateTime(datetime, actual);
+                return .init(resolved, zone);
             }
             if (options.offset_conflict == .reject) return error.OffsetConflict;
             return ZonedDateTime.fromDateTime(datetime, zone, options.disambiguation);
@@ -134,7 +112,7 @@ pub fn parseZonedDateTime(
 pub fn printZonedDateTime(
     zdt: ZonedDateTime,
     buf: []u8,
-) error{ NoSpaceLeft, OutOfRange }![]const u8 {
+) ![]const u8 {
     const dt = zdt.datetime;
     const year = dt.date.year;
     if (year < 0 or year > 9999) return error.OutOfRange;
@@ -206,7 +184,7 @@ pub fn printZonedDateTime(
     return buf[0..index];
 }
 
-fn parseAnnotations(input: []const u8, index: *usize) Error!ZoneAnnotation {
+fn parseAnnotations(input: []const u8, index: *usize) !ZoneAnnotation {
     var zone: ?ZoneAnnotation = null;
     var seen_suffix = false;
     while (index.* < input.len) {
@@ -224,7 +202,7 @@ fn parseAnnotations(input: []const u8, index: *usize) Error!ZoneAnnotation {
         index.* += 1;
         if (content.len == 0) return error.InvalidAnnotation;
 
-        if (std.mem.findScalar(u8, content, '=') != null) {
+        if (mem.findScalar(u8, content, '=') != null) {
             if (!validSuffixTag(content)) return error.InvalidAnnotation;
             if (critical) return error.UnsupportedAnnotation;
             seen_suffix = true;
@@ -237,25 +215,27 @@ fn parseAnnotations(input: []const u8, index: *usize) Error!ZoneAnnotation {
 }
 
 fn validSuffixTag(content: []const u8) bool {
-    const equals = std.mem.findScalar(u8, content, '=') orelse return false;
+    const equals = mem.findScalar(u8, content, '=') orelse return false;
     const key = content[0..equals];
     const value = content[equals + 1 ..];
     if (key.len == 0 or value.len == 0) return false;
-    if (!(isLower(key[0]) or key[0] == '_')) return false;
+    if (!(ascii.isLower(key[0]) or key[0] == '_')) return false;
     for (key[1..]) |byte| {
-        if (!(isLower(byte) or isDigit(byte) or byte == '_' or byte == '-')) return false;
+        if (!(ascii.isLower(byte) or ascii.isDigit(byte) or byte == '_' or byte == '-')) {
+            return false;
+        }
     }
-    var components = std.mem.splitScalar(u8, value, '-');
+    var components = mem.splitScalar(u8, value, '-');
     while (components.next()) |component| {
         if (component.len == 0) return false;
         for (component) |byte| {
-            if (!(isAlpha(byte) or isDigit(byte))) return false;
+            if (!ascii.isAlphanumeric(byte)) return false;
         }
     }
     return true;
 }
 
-fn parseZoneAnnotation(content: []const u8) Error!ZoneAnnotation {
+fn parseZoneAnnotation(content: []const u8) !ZoneAnnotation {
     if (content[0] == '+' or content[0] == '-') {
         if (content.len != 6) return error.InvalidAnnotation;
         if (content[3] != ':') return error.InvalidAnnotation;
@@ -265,7 +245,7 @@ fn parseZoneAnnotation(content: []const u8) Error!ZoneAnnotation {
         const magnitude: i32 = @as(i32, @intCast(hour)) * 3600 +
             @as(i32, @intCast(minute)) * 60;
         const seconds: i32 = if (content[0] == '-') -magnitude else magnitude;
-        const offset: Offset = Offset.init(seconds) catch return error.InvalidAnnotation;
+        const offset = Offset.init(seconds) catch return error.InvalidAnnotation;
         return .{ .offset = offset };
     }
     if (!validZoneName(content)) return error.InvalidAnnotation;
@@ -273,14 +253,14 @@ fn parseZoneAnnotation(content: []const u8) Error!ZoneAnnotation {
 }
 
 fn validZoneName(content: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, content, '/');
+    var parts = mem.splitScalar(u8, content, '/');
     while (parts.next()) |part| {
         if (part.len == 0) return false;
-        if (std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+        if (mem.eql(u8, part, ".") or mem.eql(u8, part, "..")) return false;
         const first = part[0];
-        if (!(isAlpha(first) or first == '.' or first == '_')) return false;
+        if (!(ascii.isAlphabetic(first) or first == '.' or first == '_')) return false;
         for (part[1..]) |byte| {
-            if (!(isAlpha(byte) or isDigit(byte) or byte == '.' or
+            if (!(ascii.isAlphanumeric(byte) or byte == '.' or
                 byte == '_' or byte == '-' or byte == '+'))
             {
                 return false;
@@ -292,20 +272,8 @@ fn validZoneName(content: []const u8) bool {
 
 fn parseTwoDigits(bytes: []const u8) ?u32 {
     if (bytes.len != 2) return null;
-    if (!isDigit(bytes[0]) or !isDigit(bytes[1])) return null;
+    if (!ascii.isDigit(bytes[0]) or !ascii.isDigit(bytes[1])) return null;
     return @as(u32, bytes[0] - '0') * 10 + (bytes[1] - '0');
-}
-
-fn isAlpha(byte: u8) bool {
-    return (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z');
-}
-
-fn isLower(byte: u8) bool {
-    return byte >= 'a' and byte <= 'z';
-}
-
-fn isDigit(byte: u8) bool {
-    return byte >= '0' and byte <= '9';
 }
 
 /// The offset rounded to the nearest minute, as jiff's
@@ -325,75 +293,67 @@ fn offsetMatches(parsed: Offset, actual: Offset) bool {
     return parsed.seconds == roundOffsetToMinutes(actual.seconds);
 }
 
-fn writeTwo(dest: []u8, value: u8) void {
+fn writeTwo(dest: *[2]u8, value: u8) void {
     dest[0] = '0' + value / 10;
     dest[1] = '0' + value % 10;
 }
 
-fn writeFour(dest: []u8, value: u16) void {
+fn writeFour(dest: *[4]u8, value: u16) void {
     dest[0] = '0' + @as(u8, @intCast(value / 1000));
     dest[1] = '0' + @as(u8, @intCast((value / 100) % 10));
     dest[2] = '0' + @as(u8, @intCast((value / 10) % 10));
     dest[3] = '0' + @as(u8, @intCast(value % 10));
 }
 
-fn errorFromName(name: []const u8) Error {
-    if (std.mem.eql(u8, name, "InvalidFormat")) return error.InvalidFormat;
-    if (std.mem.eql(u8, name, "InvalidDate")) return error.InvalidDate;
-    if (std.mem.eql(u8, name, "InvalidTime")) return error.InvalidTime;
-    if (std.mem.eql(u8, name, "InvalidFraction")) return error.InvalidFraction;
-    if (std.mem.eql(u8, name, "InvalidOffset")) return error.InvalidOffset;
-    if (std.mem.eql(u8, name, "InvalidAnnotation")) return error.InvalidAnnotation;
-    if (std.mem.eql(u8, name, "UnsupportedAnnotation")) return error.UnsupportedAnnotation;
-    if (std.mem.eql(u8, name, "MissingTimeZoneAnnotation")) {
+fn errorFromName(name: []const u8) anyerror {
+    if (mem.eql(u8, name, "InvalidFormat")) return error.InvalidFormat;
+    if (mem.eql(u8, name, "InvalidDate")) return error.InvalidDate;
+    if (mem.eql(u8, name, "InvalidTime")) return error.InvalidTime;
+    if (mem.eql(u8, name, "InvalidFraction")) return error.InvalidFraction;
+    if (mem.eql(u8, name, "InvalidOffset")) return error.InvalidOffset;
+    if (mem.eql(u8, name, "InvalidAnnotation")) return error.InvalidAnnotation;
+    if (mem.eql(u8, name, "UnsupportedAnnotation")) return error.UnsupportedAnnotation;
+    if (mem.eql(u8, name, "MissingTimeZoneAnnotation")) {
         return error.MissingTimeZoneAnnotation;
     }
-    if (std.mem.eql(u8, name, "OffsetConflict")) return error.OffsetConflict;
-    if (std.mem.eql(u8, name, "AmbiguousGap")) return error.AmbiguousGap;
-    if (std.mem.eql(u8, name, "AmbiguousFold")) return error.AmbiguousFold;
-    if (std.mem.eql(u8, name, "OutOfRange")) return error.OutOfRange;
-    if (std.mem.eql(u8, name, "ZoneNotFound")) return error.ZoneNotFound;
-    if (std.mem.eql(u8, name, "ZoneUnreadable")) return error.ZoneUnreadable;
-    if (std.mem.eql(u8, name, "InvalidTzif")) return error.InvalidTzif;
-    if (std.mem.eql(u8, name, "UnsupportedTzifVersion")) {
+    if (mem.eql(u8, name, "OffsetConflict")) return error.OffsetConflict;
+    if (mem.eql(u8, name, "AmbiguousGap")) return error.AmbiguousGap;
+    if (mem.eql(u8, name, "AmbiguousFold")) return error.AmbiguousFold;
+    if (mem.eql(u8, name, "OutOfRange")) return error.OutOfRange;
+    if (mem.eql(u8, name, "ZoneNotFound")) return error.ZoneNotFound;
+    if (mem.eql(u8, name, "ZoneUnreadable")) return error.ZoneUnreadable;
+    if (mem.eql(u8, name, "InvalidTzif")) return error.InvalidTzif;
+    if (mem.eql(u8, name, "UnsupportedTzifVersion")) {
         return error.UnsupportedTzifVersion;
     }
-    if (std.mem.eql(u8, name, "InvalidFooter")) return error.InvalidFooter;
-    if (std.mem.eql(u8, name, "InvalidPosixTz")) return error.InvalidPosixTz;
-    if (std.mem.eql(u8, name, "OutOfMemory")) return error.OutOfMemory;
+    if (mem.eql(u8, name, "InvalidFooter")) return error.InvalidFooter;
+    if (mem.eql(u8, name, "InvalidPosixTz")) return error.InvalidPosixTz;
+    if (mem.eql(u8, name, "OutOfMemory")) return error.OutOfMemory;
     unreachable;
 }
 
 const vector_fixture = @embedFile("../fixtures/rfc9557.tsv");
 
 fn parseDisambiguation(text: []const u8) !Disambiguation {
-    if (std.mem.eql(u8, text, "compatible")) return .compatible;
-    if (std.mem.eql(u8, text, "earlier")) return .earlier;
-    if (std.mem.eql(u8, text, "later")) return .later;
-    if (std.mem.eql(u8, text, "reject")) return .reject;
-    return error.BadFixture;
+    return meta.stringToEnum(Disambiguation, text) orelse error.BadFixture;
 }
 
 fn parseConflict(text: []const u8) !OffsetConflict {
-    if (std.mem.eql(u8, text, "reject")) return .reject;
-    if (std.mem.eql(u8, text, "always_offset")) return .always_offset;
-    if (std.mem.eql(u8, text, "always_time_zone")) return .always_time_zone;
-    if (std.mem.eql(u8, text, "prefer_offset")) return .prefer_offset;
-    return error.BadFixture;
+    return meta.stringToEnum(OffsetConflict, text) orelse error.BadFixture;
 }
 
 test "RFC 9557 conformance vectors" {
     var db: Database = try .init(testing.allocator, testing.io, .{
         .dir = "src/fixtures/zoneinfo",
     });
-    defer db.deinit();
+    defer db.deinit(testing.allocator);
 
-    var lines = std.mem.splitScalar(u8, vector_fixture, '\n');
+    var lines = mem.splitScalar(u8, vector_fixture, '\n');
     var ok_count: usize = 0;
     var error_count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const kind = fields.next() orelse return error.BadFixture;
         const expected_error = fields.next() orelse return error.BadFixture;
         const disambiguation_text = fields.next() orelse return error.BadFixture;
@@ -410,16 +370,16 @@ test "RFC 9557 conformance vectors" {
             .disambiguation = try parseDisambiguation(disambiguation_text),
             .offset_conflict = try parseConflict(conflict_text),
         };
-        if (std.mem.eql(u8, kind, "ok")) {
-            var zdt = try parseZonedDateTime(&db, input, options);
+        if (mem.eql(u8, kind, "ok")) {
+            var zdt = try parseZonedDateTime(&db, testing.allocator, testing.io, input, options);
             defer zdt.deinit();
-            const seconds = try std.fmt.parseInt(i64, seconds_text, 10);
-            const nanos = try std.fmt.parseInt(i32, nanos_text, 10);
-            const offset_seconds = try std.fmt.parseInt(i32, offset_text, 10);
+            const seconds = try fmt.parseInt(i64, seconds_text, 10);
+            const nanos = try fmt.parseInt(i32, nanos_text, 10);
+            const offset_seconds = try fmt.parseInt(i32, offset_text, 10);
             try testing.expectEqual(seconds, zdt.timestamp.seconds);
             try testing.expectEqual(nanos, zdt.timestamp.nanoseconds);
             try testing.expectEqual(offset_seconds, zdt.offset.seconds);
-            if (std.mem.eql(u8, zone_text, "-")) {
+            if (mem.eql(u8, zone_text, "-")) {
                 try testing.expect(zdt.zone.name() == null);
             } else {
                 try testing.expectEqualStrings(zone_text, zdt.zone.name().?);
@@ -431,13 +391,19 @@ test "RFC 9557 conformance vectors" {
             try testing.expectEqual(derived, zdt.datetime);
 
             var buf: [256]u8 = undefined;
-            if (std.mem.eql(u8, canonical, "-")) {
+            if (mem.eql(u8, canonical, "-")) {
                 try testing.expectError(error.OutOfRange, printZonedDateTime(zdt, &buf));
             } else {
                 const printed = try printZonedDateTime(zdt, &buf);
                 try testing.expectEqualStrings(canonical, printed);
                 if (@rem(zdt.offset.seconds, 60) == 0) {
-                    var reparsed = try parseZonedDateTime(&db, printed, .{});
+                    var reparsed = try parseZonedDateTime(
+                        &db,
+                        testing.allocator,
+                        testing.io,
+                        printed,
+                        .{},
+                    );
                     defer reparsed.deinit();
                     const want_seconds = zdt.timestamp.seconds;
                     const want_nanos = zdt.timestamp.nanoseconds;
@@ -453,7 +419,10 @@ test "RFC 9557 conformance vectors" {
             ok_count += 1;
         } else {
             const expected = errorFromName(expected_error);
-            try testing.expectError(expected, parseZonedDateTime(&db, input, options));
+            try testing.expectError(
+                expected,
+                parseZonedDateTime(&db, testing.allocator, testing.io, input, options),
+            );
             error_count += 1;
         }
     }
@@ -465,9 +434,11 @@ test "print needs exactly the advertised buffer" {
     var db: Database = try .init(testing.allocator, testing.io, .{
         .dir = "src/fixtures/zoneinfo",
     });
-    defer db.deinit();
+    defer db.deinit(testing.allocator);
     var zdt = try parseZonedDateTime(
         &db,
+        testing.allocator,
+        testing.io,
         "2024-06-15T12:34:56.123-04:00[America/New_York]",
         .{},
     );
@@ -492,8 +463,14 @@ test "fixed offset annotation prints its own offset twice" {
     var db: Database = try .init(testing.allocator, testing.io, .{
         .dir = "src/fixtures/zoneinfo",
     });
-    defer db.deinit();
-    var zdt = try parseZonedDateTime(&db, "2024-06-15T12:00:00+05:30[+05:30]", .{});
+    defer db.deinit(testing.allocator);
+    var zdt = try parseZonedDateTime(
+        &db,
+        testing.allocator,
+        testing.io,
+        "2024-06-15T12:00:00+05:30[+05:30]",
+        .{},
+    );
     defer zdt.deinit();
     try testing.expect(zdt.zone.name() == null);
     var buf: [64]u8 = undefined;

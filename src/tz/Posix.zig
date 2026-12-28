@@ -4,6 +4,11 @@
 //! transition hours up to 167, and an all-year DST rule.
 
 const std = @import("std");
+const ascii = std.ascii;
+const fmt = std.fmt;
+const math = std.math;
+const mem = std.mem;
+const testing = std.testing;
 
 const calendar = @import("../civil/calendar.zig");
 const Date = @import("../civil/Date.zig");
@@ -14,8 +19,6 @@ const Ambiguous = @import("ambiguous.zig");
 const AmbiguousOffset = Ambiguous.AmbiguousOffset;
 
 const Posix = @This();
-
-pub const ParseError = error{InvalidPosixTz};
 
 /// Longest accepted abbreviation, quoted or not.
 pub const max_abbreviation_len = 32;
@@ -30,7 +33,7 @@ const Abbreviation = struct {
     bytes: [max_abbreviation_len]u8 = undefined,
     len: u8 = 0,
 
-    fn init(text: []const u8) ParseError!Abbreviation {
+    fn init(text: []const u8) !Abbreviation {
         if (text.len < 3 or text.len > max_abbreviation_len) {
             return error.InvalidPosixTz;
         }
@@ -73,7 +76,7 @@ std_offset: Offset,
 dst: ?Dst,
 
 /// Parses a complete POSIX TZ string.
-pub fn parse(input: []const u8) ParseError!Posix {
+pub fn parse(input: []const u8) !Posix {
     var parser: Parser = .{ .input = input };
     const tz = try parser.parsePosix();
     if (parser.pos != input.len) {
@@ -130,12 +133,12 @@ pub fn toAmbiguousOffset(self: *const Posix, dt: DateTime) AmbiguousOffset {
         return .{ .unambiguous = self.std_offset };
     }
     const local = civilToSeconds(dt);
-    const std_utc = std.math.clamp(
+    const std_utc = math.clamp(
         local - self.std_offset.seconds,
         civil_min_seconds,
         civil_max_seconds,
     );
-    const dst_utc = std.math.clamp(local - d.offset.seconds, civil_min_seconds, civil_max_seconds);
+    const dst_utc = math.clamp(local - d.offset.seconds, civil_min_seconds, civil_max_seconds);
     const std_year = utcYearOfSeconds(std_utc);
     const dst_year = utcYearOfSeconds(dst_utc);
     const std_info = self.dstInfoForYear(std_year) orelse {
@@ -318,14 +321,14 @@ fn ruleDayEpochDay(year: i16, day: RuleDay) ?i32 {
 }
 
 fn utcYearOfSeconds(secs: i64) i16 {
-    const clamped = std.math.clamp(secs, civil_min_seconds, civil_max_seconds);
+    const clamped = math.clamp(secs, civil_min_seconds, civil_max_seconds);
     const day: i32 = @intCast(@divFloor(clamped, seconds_per_day));
     const date = Date.fromUnixEpochDay(day) catch unreachable;
     return date.year;
 }
 
 fn utcMonthOfSeconds(secs: i64) u8 {
-    const clamped = std.math.clamp(secs, civil_min_seconds, civil_max_seconds);
+    const clamped = math.clamp(secs, civil_min_seconds, civil_max_seconds);
     const day: i32 = @intCast(@divFloor(clamped, seconds_per_day));
     const date = Date.fromUnixEpochDay(day) catch unreachable;
     return date.month;
@@ -355,7 +358,7 @@ const Parser = struct {
         self.pos += 1;
     }
 
-    fn expect(self: *Parser, byte: u8) ParseError!void {
+    fn expect(self: *Parser, byte: u8) !void {
         if (self.peek() != byte) {
             @branchHint(.cold);
             return error.InvalidPosixTz;
@@ -363,7 +366,7 @@ const Parser = struct {
         self.bump();
     }
 
-    fn parsePosix(self: *Parser) ParseError!Posix {
+    fn parsePosix(self: *Parser) !Posix {
         if (self.atEnd()) return error.InvalidPosixTz;
         const std_abbrev = try self.parseAbbreviation();
         const std_offset = try self.parseOffset();
@@ -371,15 +374,13 @@ const Parser = struct {
             return .{ .standard = std_abbrev, .std_offset = std_offset, .dst = null };
         }
         const next = self.peek() orelse return error.InvalidPosixTz;
-        if (!std.ascii.isAlphabetic(next) and next != '<') return error.InvalidPosixTz;
+        if (!ascii.isAlphabetic(next) and next != '<') return error.InvalidPosixTz;
         const dst_abbrev = try self.parseAbbreviation();
         if (self.atEnd()) {
             @branchHint(.cold);
             return error.InvalidPosixTz;
         }
-        var dst_offset = Offset.init(std_offset.seconds + 3600) catch {
-            return error.InvalidPosixTz;
-        };
+        var dst_offset = Offset.init(std_offset.seconds + 3600) catch return error.InvalidPosixTz;
         if (self.peek() != ',') {
             dst_offset = try self.parseOffset();
             if (self.atEnd()) {
@@ -404,14 +405,14 @@ const Parser = struct {
         };
     }
 
-    fn parseAbbreviation(self: *Parser) ParseError!Abbreviation {
+    fn parseAbbreviation(self: *Parser) !Abbreviation {
         const ch = self.peek() orelse return error.InvalidPosixTz;
         if (ch == '<') {
             self.bump();
             const start = self.pos;
             while (self.peek()) |c| {
                 if (c == '>') break;
-                if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-') {
+                if (!ascii.isAlphanumeric(c) and c != '+' and c != '-') {
                     return error.InvalidPosixTz;
                 }
                 self.bump();
@@ -422,13 +423,13 @@ const Parser = struct {
         }
         const start = self.pos;
         while (self.peek()) |c| {
-            if (!std.ascii.isAlphabetic(c)) break;
+            if (!ascii.isAlphabetic(c)) break;
             self.bump();
         }
         return Abbreviation.init(self.input[start..self.pos]);
     }
 
-    fn parseOffset(self: *Parser) ParseError!Offset {
+    fn parseOffset(self: *Parser) !Offset {
         var sign: i32 = 1;
         switch (self.peek() orelse return error.InvalidPosixTz) {
             '-' => {
@@ -455,7 +456,7 @@ const Parser = struct {
         return Offset.init(-total) catch return error.InvalidPosixTz;
     }
 
-    fn parseRuleTime(self: *Parser) ParseError!i32 {
+    fn parseRuleTime(self: *Parser) !i32 {
         var sign: i32 = 1;
         switch (self.peek() orelse return error.InvalidPosixTz) {
             '-' => {
@@ -481,7 +482,7 @@ const Parser = struct {
         return sign * (hour * 3600 + minute * 60 + second);
     }
 
-    fn parseDateTime(self: *Parser) ParseError!Rule {
+    fn parseDateTime(self: *Parser) !Rule {
         const day = try self.parseRuleDay();
         var time: i32 = 2 * 3600;
         if (self.peek() == '/') {
@@ -491,7 +492,7 @@ const Parser = struct {
         return .{ .day = day, .time = time };
     }
 
-    fn parseRuleDay(self: *Parser) ParseError!RuleDay {
+    fn parseRuleDay(self: *Parser) !RuleDay {
         const ch = self.peek() orelse return error.InvalidPosixTz;
         switch (ch) {
             'J' => {
@@ -525,12 +526,12 @@ const Parser = struct {
         }
     }
 
-    fn parseNumberUpTo(self: *Parser, max_digits: u8, max_value: i32) ParseError!i32 {
+    fn parseNumberUpTo(self: *Parser, max_digits: u8, max_value: i32) !i32 {
         var value: i32 = 0;
         var digits: u8 = 0;
         while (digits < max_digits) : (digits += 1) {
             const c = self.peek() orelse break;
-            if (!std.ascii.isDigit(c)) break;
+            if (!ascii.isDigit(c)) break;
             value = value * 10 + @as(i32, c - '0');
             self.bump();
         }
@@ -539,12 +540,12 @@ const Parser = struct {
         return value;
     }
 
-    fn parseNumberExactly(self: *Parser, digits: u8, max_value: i32) ParseError!i32 {
+    fn parseNumberExactly(self: *Parser, digits: u8, max_value: i32) !i32 {
         var value: i32 = 0;
         var i: u8 = 0;
         while (i < digits) : (i += 1) {
             const c = self.peek() orelse return error.InvalidPosixTz;
-            if (!std.ascii.isDigit(c)) return error.InvalidPosixTz;
+            if (!ascii.isDigit(c)) return error.InvalidPosixTz;
             value = value * 10 + @as(i32, c - '0');
             self.bump();
         }
@@ -554,7 +555,6 @@ const Parser = struct {
 };
 
 test "parse fixed rule" {
-    const testing = std.testing;
     const tz: Posix = try .parse("EST5");
     try testing.expectEqualStrings("EST", tz.stdAbbreviation());
     try testing.expectEqual(@as(i32, -18_000), tz.std_offset.seconds);
@@ -564,7 +564,6 @@ test "parse fixed rule" {
 }
 
 test "parse dst rule" {
-    const testing = std.testing;
     const tz: Posix = try .parse("EST5EDT,M3.2.0,M11.1.0");
     try testing.expectEqualStrings("EDT", tz.dstAbbreviation().?);
     const winter: Timestamp = try .fromSeconds(1_704_164_800); // 2024-01-01T00:00:00Z
@@ -574,7 +573,6 @@ test "parse dst rule" {
 }
 
 test "gap and fold" {
-    const testing = std.testing;
     const tz: Posix = try .parse("EST5EDT,M3.2.0,M11.1.0");
     const gap_dt: DateTime = try .init(2024, 3, 10, 2, 30, 0, 0);
     const gap = tz.toAmbiguousOffset(gap_dt);
@@ -589,7 +587,6 @@ test "gap and fold" {
 }
 
 test "v3 all year dst and negative hours" {
-    const testing = std.testing;
     const tz: Posix = try .parse("EST5EDT,0/0,J365/25");
     const ts: Timestamp = try .fromSeconds(1_704_164_800);
     const result = tz.toOffsetResult(ts);
@@ -601,7 +598,6 @@ test "v3 all year dst and negative hours" {
 }
 
 test "invalid rules" {
-    const testing = std.testing;
     try testing.expectError(error.InvalidPosixTz, Posix.parse(""));
     try testing.expectError(error.InvalidPosixTz, Posix.parse("UTC"));
     try testing.expectError(error.InvalidPosixTz, Posix.parse("EST5EDT"));
@@ -613,29 +609,29 @@ test "invalid rules" {
 
 test "posix tz conformance table" {
     const fixture = @embedFile("../fixtures/posix_tz.tsv");
-    var lines = std.mem.splitScalar(u8, fixture, '\n');
+    var lines = mem.splitScalar(u8, fixture, '\n');
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const spec = fields.next().?;
         const ts_text = fields.next().?;
         const offset_text = fields.next().?;
         const abbrev = fields.next().?;
         const is_dst_text = fields.next().?;
-        try std.testing.expect(fields.next() == null);
+        try testing.expect(fields.next() == null);
         const p: Posix = try .parse(spec);
-        const seconds = try std.fmt.parseInt(i64, ts_text, 10);
-        const expected_offset = try std.fmt.parseInt(i32, offset_text, 10);
+        const seconds = try fmt.parseInt(i64, ts_text, 10);
+        const expected_offset = try fmt.parseInt(i32, offset_text, 10);
         const ts: Timestamp = try .fromSeconds(seconds);
         const result = p.toOffsetResult(ts);
-        try std.testing.expectEqual(expected_offset, result.offset.seconds);
-        try std.testing.expectEqual(expected_offset, p.toOffset(ts).seconds);
-        try std.testing.expectEqual(is_dst_text[0] == '1', result.is_dst);
-        try std.testing.expectEqualStrings(abbrev, p.abbreviationFor(result.is_dst));
+        try testing.expectEqual(expected_offset, result.offset.seconds);
+        try testing.expectEqual(expected_offset, p.toOffset(ts).seconds);
+        try testing.expectEqual(is_dst_text[0] == '1', result.is_dst);
+        try testing.expectEqualStrings(abbrev, p.abbreviationFor(result.is_dst));
         count += 1;
     }
-    try std.testing.expect(count >= 100);
+    try testing.expect(count >= 100);
 }
 
 test "posix year boundary and all-year rules" {
@@ -661,11 +657,11 @@ test "posix year boundary and all-year rules" {
             for (dates) |dt| {
                 const ts: Timestamp = try .fromDateTime(dt, Offset.utc);
                 const result = p.toOffsetResult(ts);
-                try std.testing.expect(result.is_dst);
-                try std.testing.expectEqual(dst_offset, result.offset.seconds);
+                try testing.expect(result.is_dst);
+                try testing.expectEqual(dst_offset, result.offset.seconds);
                 const ambiguous = p.toAmbiguousOffset(dt);
-                try std.testing.expect(ambiguous == .unambiguous);
-                try std.testing.expectEqual(dst_offset, ambiguous.unambiguous.seconds);
+                try testing.expect(ambiguous == .unambiguous);
+                try testing.expectEqual(dst_offset, ambiguous.unambiguous.seconds);
             }
         }
     }
@@ -680,8 +676,8 @@ test "posix year boundary and all-year rules" {
         try DateTime.init(2024, 1, 1, 3, 0, 0, 0),
         Offset.utc,
     );
-    try std.testing.expect(!near1.toOffsetResult(std1).is_dst);
-    try std.testing.expect(near1.toOffsetResult(dst1).is_dst);
+    try testing.expect(!near1.toOffsetResult(std1).is_dst);
+    try testing.expect(near1.toOffsetResult(dst1).is_dst);
     const near2: Posix = try .parse("XXX3EDT4,0/0:00:01,J365/23");
     const std2: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 1, 1, 3, 0, 0, 0),
@@ -691,8 +687,8 @@ test "posix year boundary and all-year rules" {
         try DateTime.init(2024, 1, 1, 3, 0, 1, 0),
         Offset.utc,
     );
-    try std.testing.expect(!near2.toOffsetResult(std2).is_dst);
-    try std.testing.expect(near2.toOffsetResult(dst2).is_dst);
+    try testing.expect(!near2.toOffsetResult(std2).is_dst);
+    try testing.expect(near2.toOffsetResult(dst2).is_dst);
     const near3: Posix = try .parse("XXX3EDT4,0/0,364/23");
     const dst3: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 12, 31, 2, 59, 59, 0),
@@ -706,23 +702,23 @@ test "posix year boundary and all-year rules" {
         try DateTime.init(2025, 1, 1, 3, 0, 0, 0),
         Offset.utc,
     );
-    try std.testing.expect(near3.toOffsetResult(dst3).is_dst);
-    try std.testing.expect(!near3.toOffsetResult(std3).is_dst);
-    try std.testing.expect(near3.toOffsetResult(dst3b).is_dst);
+    try testing.expect(near3.toOffsetResult(dst3).is_dst);
+    try testing.expect(!near3.toOffsetResult(std3).is_dst);
+    try testing.expect(near3.toOffsetResult(dst3b).is_dst);
 
     // Fold across the year boundary: EST1EDT,M10.1.0,0/0.
     const tz: Posix = try .parse("EST1EDT,M10.1.0,0/0");
     const fold_dt: DateTime = try .init(2021, 12, 31, 23, 30, 0, 0);
     const amb = tz.toAmbiguousOffset(fold_dt);
-    try std.testing.expect(amb == .fold);
-    try std.testing.expectEqual(@as(i32, 0), amb.fold.before.seconds);
-    try std.testing.expectEqual(@as(i32, -3600), amb.fold.after.seconds);
+    try testing.expect(amb == .fold);
+    try testing.expectEqual(@as(i32, 0), amb.fold.before.seconds);
+    try testing.expectEqual(@as(i32, -3600), amb.fold.after.seconds);
     const earlier: Timestamp = try .fromDateTime(fold_dt, amb.fold.before);
     const later: Timestamp = try .fromDateTime(fold_dt, amb.fold.after);
-    try std.testing.expectEqual(@as(i64, 1640993400), earlier.seconds);
-    try std.testing.expectEqual(@as(i64, 1640997000), later.seconds);
-    try std.testing.expectEqual(@as(i32, 0), tz.toOffset(earlier).seconds);
-    try std.testing.expectEqual(@as(i32, -3600), tz.toOffset(later).seconds);
+    try testing.expectEqual(@as(i64, 1640993400), earlier.seconds);
+    try testing.expectEqual(@as(i64, 1640997000), later.seconds);
+    try testing.expectEqual(@as(i32, 0), tz.toOffset(earlier).seconds);
+    try testing.expectEqual(@as(i32, -3600), tz.toOffset(later).seconds);
 
     // Julian 0-based day 365 in a non-leap year is the end of the year.
     const nonleap: Posix = try .parse("XXX3EDT4,0/0,365");
@@ -730,20 +726,20 @@ test "posix year boundary and all-year rules" {
         try DateTime.init(2023, 12, 31, 23, 59, 59, 0),
         Offset.utc,
     );
-    try std.testing.expect(nonleap.toOffsetResult(before_end).is_dst);
+    try testing.expect(nonleap.toOffsetResult(before_end).is_dst);
     const after_end: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 1, 1, 0, 0, 0, 0),
         Offset.utc,
     );
-    try std.testing.expect(!nonleap.toOffsetResult(after_end).is_dst);
+    try testing.expect(!nonleap.toOffsetResult(after_end).is_dst);
     const leap_before: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 12, 31, 5, 59, 59, 0),
         Offset.utc,
     );
-    try std.testing.expect(nonleap.toOffsetResult(leap_before).is_dst);
+    try testing.expect(nonleap.toOffsetResult(leap_before).is_dst);
     const leap_after: Timestamp = try .fromDateTime(
         try DateTime.init(2024, 12, 31, 6, 0, 0, 0),
         Offset.utc,
     );
-    try std.testing.expect(!nonleap.toOffsetResult(leap_after).is_dst);
+    try testing.expect(!nonleap.toOffsetResult(leap_after).is_dst);
 }

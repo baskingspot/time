@@ -1,6 +1,7 @@
 //! Rounding modes and the shared integer rounding step.
 
 const std = @import("std");
+const debug = std.debug;
 const testing = std.testing;
 
 pub const RoundMode = enum {
@@ -17,7 +18,7 @@ pub const RoundMode = enum {
     /// Round `quantity` to the nearest multiple of `increment` using the
     /// Temporal/jiff rules. `increment` must be positive.
     pub fn roundI128(self: RoundMode, quantity: i128, increment: i128) i128 {
-        std.debug.assert(increment > 0);
+        debug.assert(increment > 0);
         const quotient = @divTrunc(quantity, increment);
         const remainder = @rem(quantity, increment);
         if (remainder == 0) return quantity;

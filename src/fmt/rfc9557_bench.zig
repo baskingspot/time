@@ -20,11 +20,11 @@ pub fn benchmarkRfc9557Parse(b: *testingx.B) !void {
     var db: Database = try .init(b.allocator, b.io, .{
         .dir = "src/fixtures/zoneinfo",
     });
-    defer db.deinit();
+    defer db.deinit(b.allocator);
     // Warm the zone cache so the measured loop excludes the first TZif load
     // for every sample zone.
     for (sample_inputs) |sample| {
-        var warm = try rfc9557.parseZonedDateTime(&db, sample, .{});
+        var warm = try rfc9557.parseZonedDateTime(&db, b.allocator, b.io, sample, .{});
         warm.deinit();
     }
     var sink: i64 = 0;
@@ -32,7 +32,7 @@ pub fn benchmarkRfc9557Parse(b: *testingx.B) !void {
     var i: u32 = 0;
     while (try b.loop()) : (i +%= 1) {
         const text = b.blackBox(&sample_inputs[i % sample_inputs.len]);
-        var zdt = try rfc9557.parseZonedDateTime(&db, text.*, .{});
+        var zdt = try rfc9557.parseZonedDateTime(&db, b.allocator, b.io, text.*, .{});
         defer zdt.deinit();
         sink +%= zdt.timestamp.seconds +% zdt.offset.seconds;
     }
@@ -42,9 +42,11 @@ pub fn benchmarkRfc9557Print(b: *testingx.B) !void {
     var db: Database = try .init(b.allocator, b.io, .{
         .dir = "src/fixtures/zoneinfo",
     });
-    defer db.deinit();
+    defer db.deinit(b.allocator);
     var zdt = try rfc9557.parseZonedDateTime(
         &db,
+        b.allocator,
+        b.io,
         "2024-06-15T12:34:56.123456789-04:00[America/New_York]",
         .{},
     );

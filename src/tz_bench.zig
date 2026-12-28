@@ -3,6 +3,7 @@
 //! path.
 
 const std = @import("std");
+const heap = std.heap;
 
 const testingx = @import("testingx");
 const time = @import("time");
@@ -55,7 +56,7 @@ pub fn benchmarkTimestampToDateTimeUtc(b: *testingx.B) !void {
 }
 
 pub fn benchmarkTimestampToDateTimeNewYork(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
     defer zone.deinit();
     const stamps = makeStamps();
     var sink: i64 = 0;
@@ -69,7 +70,7 @@ pub fn benchmarkTimestampToDateTimeNewYork(b: *testingx.B) !void {
 }
 
 pub fn benchmarkTzifOffsetLookup(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
     defer zone.deinit();
     const stamps = makeStamps();
     var sink: i32 = 0;
@@ -83,7 +84,7 @@ pub fn benchmarkTzifOffsetLookup(b: *testingx.B) !void {
 
 pub fn benchmarkPosixOffsetLookup(b: *testingx.B) !void {
     const zone: TimeZone = try .fromPosix(
-        std.heap.page_allocator,
+        heap.page_allocator,
         "EST5EDT,M3.2.0,M11.1.0",
     );
     defer zone.deinit();
@@ -99,7 +100,7 @@ pub fn benchmarkPosixOffsetLookup(b: *testingx.B) !void {
 }
 
 pub fn benchmarkCivilToInstantGapFold(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
     defer zone.deinit();
     const datetimes = makeAmbiguousDatetimes();
     var sink: i64 = 0;
@@ -113,7 +114,7 @@ pub fn benchmarkCivilToInstantGapFold(b: *testingx.B) !void {
 }
 
 pub fn benchmarkZonedDateTimeAddSpanDst(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
     defer zone.deinit();
     const start: DateTime = try .init(2024, 3, 9, 2, 30, 0, 0);
     const base: ZonedDateTime = try .fromDateTime(start, zone, .compatible);
@@ -132,7 +133,7 @@ pub fn benchmarkZonedDateTimeAddSpanDst(b: *testingx.B) !void {
 }
 
 pub fn benchmarkZonedDateTimeUntilFold(b: *testingx.B) !void {
-    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    const zone: TimeZone = try .fromTzif(heap.page_allocator, new_york_tzif);
     defer zone.deinit();
     const start: DateTime = try .init(2024, 11, 2, 1, 30, 0, 0);
     const first: ZonedDateTime = try .fromDateTime(start, zone, .compatible);

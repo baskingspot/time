@@ -1,7 +1,9 @@
 //! Parsed, immutable time zone data owned behind a reference count.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const atomic = std.atomic;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 
 const DateTime = @import("../civil/DateTime.zig");
 const Offset = @import("../Offset.zig");
@@ -10,7 +12,7 @@ const Posix = @import("Posix.zig");
 const ZoneInfo = @This();
 
 allocator: Allocator,
-refs: std.atomic.Value(u32),
+refs: atomic.Value(u32),
 name_buf: ?[]u8,
 version: u8,
 /// Transition instants in Unix seconds, strictly ascending. The first entry
@@ -37,7 +39,7 @@ pub const LocalTimeType = struct {
     designation_len: u32,
 };
 
-pub fn create(gpa: Allocator) Allocator.Error!*ZoneInfo {
+pub fn create(gpa: Allocator) !*ZoneInfo {
     const info = try gpa.create(ZoneInfo);
     info.* = .{
         .allocator = gpa,

@@ -1,6 +1,7 @@
 //! Mapping a civil datetime to an instant, with gap and fold handling.
 
 const std = @import("std");
+const testing = std.testing;
 
 const DateTime = @import("../civil/DateTime.zig");
 const Offset = @import("../Offset.zig");
@@ -21,15 +22,13 @@ pub const AmbiguousOffset = union(enum) {
     fold: struct { before: Offset, after: Offset },
 };
 
-pub const ResolveError = error{ AmbiguousGap, AmbiguousFold, OutOfRange };
-
 /// A civil datetime paired with the offset ambiguity of its time zone.
 pub const AmbiguousTimestamp = struct {
     datetime: DateTime,
     offset: AmbiguousOffset,
 
     /// Chooses an instant with the given disambiguation policy.
-    pub fn resolve(self: AmbiguousTimestamp, d: Disambiguation) ResolveError!Timestamp {
+    pub fn resolve(self: AmbiguousTimestamp, d: Disambiguation) !Timestamp {
         const chosen = switch (self.offset) {
             .unambiguous => |o| o,
             .gap => |g| switch (d) {
@@ -49,12 +48,11 @@ pub const AmbiguousTimestamp = struct {
                 },
             },
         };
-        return Timestamp.fromDateTime(self.datetime, chosen);
+        return .fromDateTime(self.datetime, chosen);
     }
 };
 
 test "resolve table" {
-    const testing = std.testing;
     const dt: DateTime = try .init(2024, 3, 10, 2, 30, 0, 0);
     const offset_before: Offset = try .init(-5 * 3600);
     const offset_after: Offset = try .init(-4 * 3600);

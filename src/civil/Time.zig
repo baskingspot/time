@@ -5,13 +5,6 @@ const testing = std.testing;
 
 const Time = @This();
 
-pub const Error = error{
-    InvalidHour,
-    InvalidMinute,
-    InvalidSecond,
-    InvalidNanosecond,
-};
-
 /// Hour of the day, `0..=23`.
 hour: u8,
 /// Minute of the hour, `0..=59`.
@@ -25,7 +18,7 @@ pub const min: Time = .{ .hour = 0, .minute = 0, .second = 0, .nanosecond = 0 };
 pub const max: Time = .{ .hour = 23, .minute = 59, .second = 59, .nanosecond = 999_999_999 };
 
 /// Validate and build a civil time.
-pub fn init(hour: u8, minute: u8, second: u8, nanosecond: u32) Error!Time {
+pub fn init(hour: u8, minute: u8, second: u8, nanosecond: u32) !Time {
     if (hour > 23) return error.InvalidHour;
     if (minute > 59) return error.InvalidMinute;
     if (second > 59) return error.InvalidSecond;

@@ -6,6 +6,9 @@
 //! zoneinfo (reading the exact fixture bytes) and libc TZ rules.
 
 const std = @import("std");
+const fmt = std.fmt;
+const math = std.math;
+const mem = std.mem;
 const testing = std.testing;
 
 const DateTime = @import("civil/DateTime.zig");
@@ -127,7 +130,7 @@ const posix_fixture = @embedFile("fixtures/posix_tz.tsv");
 
 fn fixtureBytes(name: []const u8) ![]const u8 {
     for (fixtures) |fixture| {
-        if (std.mem.eql(u8, fixture.name, name)) return fixture.bytes;
+        if (mem.eql(u8, fixture.name, name)) return fixture.bytes;
     }
     return error.UnknownFixture;
 }
@@ -137,7 +140,7 @@ fn nextField(fields: anytype) ![]const u8 {
 }
 
 fn parseNumber(comptime T: type, text: []const u8) !T {
-    return std.fmt.parseInt(T, text, 10);
+    return fmt.parseInt(T, text, 10);
 }
 
 fn civilEpochSeconds(dt: DateTime) i64 {
@@ -160,14 +163,14 @@ test "every TZif fixture parses and answers edge lookups" {
 }
 
 test "zone offset lookup vectors" {
-    var lines = std.mem.splitScalar(u8, zone_offsets_fixture, '\n');
+    var lines = mem.splitScalar(u8, zone_offsets_fixture, '\n');
     var current_name: []const u8 = "";
     var current_zone: ?TimeZone = null;
     defer if (current_zone) |zone| zone.deinit();
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const zone_name = try nextField(&fields);
         const seconds_text = try nextField(&fields);
         const offset_text = try nextField(&fields);
@@ -181,7 +184,7 @@ test "zone offset lookup vectors" {
         const local_second_text = try nextField(&fields);
         try testing.expect(fields.next() == null);
 
-        if (!std.mem.eql(u8, zone_name, current_name)) {
+        if (!mem.eql(u8, zone_name, current_name)) {
             if (current_zone) |zone| zone.deinit();
             current_zone = try .fromTzif(testing.allocator, try fixtureBytes(zone_name));
             current_name = zone_name;
@@ -214,7 +217,7 @@ test "zone offset lookup vectors" {
 }
 
 test "gap and fold vectors" {
-    var lines = std.mem.splitScalar(u8, zone_ambiguous_fixture, '\n');
+    var lines = mem.splitScalar(u8, zone_ambiguous_fixture, '\n');
     var current_name: []const u8 = "";
     var current_zone: ?TimeZone = null;
     defer if (current_zone) |zone| zone.deinit();
@@ -223,7 +226,7 @@ test "gap and fold vectors" {
     var plain_count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const zone_name = try nextField(&fields);
         const year = try parseNumber(i16, try nextField(&fields));
         const month = try parseNumber(u8, try nextField(&fields));
@@ -240,7 +243,7 @@ test "gap and fold vectors" {
         const later_seconds = try parseNumber(i64, try nextField(&fields));
         try testing.expect(fields.next() == null);
 
-        if (!std.mem.eql(u8, zone_name, current_name)) {
+        if (!mem.eql(u8, zone_name, current_name)) {
             if (current_zone) |zone| zone.deinit();
             current_zone = try .fromTzif(testing.allocator, try fixtureBytes(zone_name));
             current_name = zone_name;
@@ -263,7 +266,7 @@ test "gap and fold vectors" {
             try testing.expectEqual(nanos, direct.nanoseconds);
         }
 
-        if (std.mem.eql(u8, kind, "unambiguous")) {
+        if (mem.eql(u8, kind, "unambiguous")) {
             switch (ambiguous.offset) {
                 .unambiguous => |offset| {
                     const expected_offset = civilEpochSeconds(dt) - compatible_seconds;
@@ -274,7 +277,7 @@ test "gap and fold vectors" {
             const rejected = try ambiguous.resolve(.reject);
             try testing.expectEqual(compatible_seconds, rejected.seconds);
             plain_count += 1;
-        } else if (std.mem.eql(u8, kind, "gap")) {
+        } else if (mem.eql(u8, kind, "gap")) {
             const before = try parseNumber(i32, before_text);
             const after = try parseNumber(i32, after_text);
             switch (ambiguous.offset) {
@@ -287,7 +290,7 @@ test "gap and fold vectors" {
             try testing.expectError(error.AmbiguousGap, ambiguous.resolve(.reject));
             try testing.expectError(error.AmbiguousGap, zone.toTimestamp(dt, .reject));
             gap_count += 1;
-        } else if (std.mem.eql(u8, kind, "fold")) {
+        } else if (mem.eql(u8, kind, "fold")) {
             const before = try parseNumber(i32, before_text);
             const after = try parseNumber(i32, after_text);
             switch (ambiguous.offset) {
@@ -310,14 +313,14 @@ test "gap and fold vectors" {
 }
 
 test "POSIX TZ rule vectors" {
-    var lines = std.mem.splitScalar(u8, posix_fixture, '\n');
+    var lines = mem.splitScalar(u8, posix_fixture, '\n');
     var current_text: []const u8 = "";
     var current_zone: ?TimeZone = null;
     defer if (current_zone) |zone| zone.deinit();
     var count: usize = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, '\t');
+        var fields = mem.splitScalar(u8, line, '\t');
         const tz_text = try nextField(&fields);
         const seconds_text = try nextField(&fields);
         const offset_text = try nextField(&fields);
@@ -325,7 +328,7 @@ test "POSIX TZ rule vectors" {
         const is_dst_text = try nextField(&fields);
         try testing.expect(fields.next() == null);
 
-        if (!std.mem.eql(u8, tz_text, current_text)) {
+        if (!mem.eql(u8, tz_text, current_text)) {
             if (current_zone) |zone| zone.deinit();
             current_zone = try .fromPosix(testing.allocator, tz_text);
             current_text = tz_text;
@@ -410,19 +413,19 @@ test "fixed and UTC zones do not allocate" {
 
 test "Database loads, caches, and rejects traversal" {
     var db: Database = try .init(testing.allocator, testing.io, .{ .dir = "src/fixtures/tzif" });
-    defer db.deinit();
+    defer db.deinit(testing.allocator);
 
-    const slim = try db.get("test-slim.tzif");
+    const slim = try db.get(testing.allocator, testing.io, "test-slim.tzif");
     defer slim.deinit();
     try testing.expectEqualStrings("test-slim.tzif", slim.name().?);
     const ts: Timestamp = try .init(1_710_057_600, 0);
     try testing.expectEqual(@as(i32, -14_400), slim.toOffset(ts).seconds);
 
-    const again = try db.get("test-slim.tzif");
+    const again = try db.get(testing.allocator, testing.io, "test-slim.tzif");
     defer again.deinit();
     try testing.expectEqual(@as(i32, -14_400), again.toOffset(ts).seconds);
 
-    const ny = try db.get("america-new-york-2026f.tzif");
+    const ny = try db.get(testing.allocator, testing.io, "america-new-york-2026f.tzif");
     defer ny.deinit();
     const winter: Timestamp = try .init(1_733_028_000, 0);
     try testing.expectEqual(@as(i32, -18_000), ny.toOffset(winter).seconds);
@@ -440,7 +443,7 @@ test "Database loads, caches, and rejects traversal" {
         "missing.tzif",
     };
     for (invalid_names) |name| {
-        try testing.expectError(error.ZoneNotFound, db.get(name));
+        try testing.expectError(error.ZoneNotFound, db.get(testing.allocator, testing.io, name));
     }
 }
 
@@ -449,8 +452,8 @@ test "Database getLocal handles TZ and TZDIR" {
         .dir = "src/fixtures/tzif",
         .tz = "test-slim.tzif",
     });
-    defer db.deinit();
-    const by_name = try db.getLocal();
+    defer db.deinit(testing.allocator);
+    const by_name = try db.getLocal(testing.allocator, testing.io);
     defer by_name.deinit();
     const summer: Timestamp = try .init(1_710_057_600, 0);
     try testing.expectEqual(@as(i32, -14_400), by_name.toOffset(summer).seconds);
@@ -459,8 +462,8 @@ test "Database getLocal handles TZ and TZDIR" {
         .tzdir = "src/fixtures/tzif",
         .tz = ":test-slim.tzif",
     });
-    defer colon_db.deinit();
-    const by_colon = try colon_db.getLocal();
+    defer colon_db.deinit(testing.allocator);
+    const by_colon = try colon_db.getLocal(testing.allocator, testing.io);
     defer by_colon.deinit();
     try testing.expectEqual(@as(i32, -14_400), by_colon.toOffset(summer).seconds);
 
@@ -468,8 +471,8 @@ test "Database getLocal handles TZ and TZDIR" {
         .dir = "src/fixtures/tzif",
         .tz = "EST5EDT,M3.2.0,M11.1.0",
     });
-    defer posix_db.deinit();
-    const by_posix = try posix_db.getLocal();
+    defer posix_db.deinit(testing.allocator);
+    const by_posix = try posix_db.getLocal(testing.allocator, testing.io);
     defer by_posix.deinit();
     try testing.expectEqual(@as(i32, -14_400), by_posix.toOffset(summer).seconds);
     const winter: Timestamp = try .init(1_730_613_600, 0);
@@ -479,8 +482,8 @@ test "Database getLocal handles TZ and TZDIR" {
         .dir = "src/fixtures/tzif",
         .tz = "",
     });
-    defer empty_db.deinit();
-    const utc = try empty_db.getLocal();
+    defer empty_db.deinit(testing.allocator);
+    const utc = try empty_db.getLocal(testing.allocator, testing.io);
     defer utc.deinit();
     try testing.expectEqual(@as(i32, 0), utc.toOffset(summer).seconds);
 }
@@ -530,16 +533,16 @@ test "Database.get frees every partial allocation on OOM" {
             try testing.expectEqual(error.OutOfMemory, err);
             continue;
         };
-        const zone = db.get("test-slim.tzif") catch |err| switch (err) {
+        const zone = db.get(gpa, testing.io, "test-slim.tzif") catch |err| switch (err) {
             error.OutOfMemory => {
-                db.deinit();
+                db.deinit(gpa);
                 continue;
             },
             else => return err,
         };
         try testing.expectEqualStrings("test-slim.tzif", zone.name().?);
         zone.deinit();
-        db.deinit();
+        db.deinit(gpa);
         break;
     } else return error.TooManyAllocations;
 }
@@ -556,11 +559,11 @@ fn expectTzifError(bytes: []const u8, expected: anyerror) !void {
 }
 
 fn writeU32(bytes: []u8, offset: usize, value: u32) void {
-    std.mem.writeInt(u32, bytes[offset..][0..4], value, .big);
+    mem.writeInt(u32, bytes[offset..][0..4], value, .big);
 }
 
 fn writeI32(bytes: []u8, offset: usize, value: i32) void {
-    std.mem.writeInt(i32, bytes[offset..][0..4], value, .big);
+    mem.writeInt(i32, bytes[offset..][0..4], value, .big);
 }
 
 test "malformed TZif headers and structural counts" {
@@ -593,7 +596,7 @@ test "malformed TZif headers and structural counts" {
     }
     {
         const buf = try copyInto(&scratch, ny);
-        std.mem.writeInt(u32, buf[1292 + 32 ..][0..4], 0xFFFF_FFFF, .big);
+        mem.writeInt(u32, buf[1292 + 32 ..][0..4], 0xFFFF_FFFF, .big);
         try expectTzifError(buf, error.InvalidTzif);
     }
     {
@@ -642,7 +645,7 @@ test "malformed TZif blocks, types, and indicators" {
     }
     {
         const buf = try copyInto(&scratch, ny);
-        writeI32(buf, 3460, std.math.minInt(i32));
+        writeI32(buf, 3460, math.minInt(i32));
         try expectTzifError(buf, error.InvalidTzif);
     }
     {
@@ -768,18 +771,18 @@ test "TZif leap-second records are validated then ignored" {
     }
     {
         const buf = try copyInto(&scratch, right);
-        std.mem.writeInt(i64, buf[3732..][0..8], -1, .big);
+        mem.writeInt(i64, buf[3732..][0..8], -1, .big);
         try expectTzifError(buf, error.InvalidTzif);
     }
     {
         const buf = try copyInto(&scratch, right);
-        const first = std.mem.readInt(i64, buf[3732..][0..8], .big);
-        std.mem.writeInt(i64, buf[3732 + 12 ..][0..8], first + 1, .big);
+        const first = mem.readInt(i64, buf[3732..][0..8], .big);
+        mem.writeInt(i64, buf[3732 + 12 ..][0..8], first + 1, .big);
         try expectTzifError(buf, error.InvalidTzif);
     }
     {
         const buf = try copyInto(&scratch, right);
-        const first_corr = std.mem.readInt(i32, buf[3740..][0..4], .big);
+        const first_corr = mem.readInt(i32, buf[3740..][0..4], .big);
         writeI32(buf, 3732 + 12 + 8, first_corr + 2);
         try expectTzifError(buf, error.InvalidTzif);
     }
