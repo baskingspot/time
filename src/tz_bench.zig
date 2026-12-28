@@ -8,8 +8,10 @@ const testingx = @import("testingx");
 const time = @import("time");
 const DateTime = time.civil.DateTime;
 const Offset = time.Offset;
+const Span = time.Span;
 const Timestamp = time.Timestamp;
 const TimeZone = time.tz.TimeZone;
+const ZonedDateTime = time.ZonedDateTime;
 
 const count = 64;
 
@@ -107,5 +109,43 @@ pub fn benchmarkCivilToInstantGapFold(b: *testingx.B) !void {
         const dt = b.blackBox(&datetimes[i & (datetimes.len - 1)]);
         const ts = try zone.toTimestamp(dt.*, .compatible);
         sink +%= ts.seconds +% ts.nanoseconds;
+    }
+}
+
+pub fn benchmarkZonedDateTimeAddSpanDst(b: *testingx.B) !void {
+    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    defer zone.deinit();
+    const start: DateTime = try .init(2024, 3, 9, 2, 30, 0, 0);
+    const base: ZonedDateTime = try .fromDateTime(start, zone, .compatible);
+    defer base.deinit();
+    const spans = [_]Span{ .{ .days = 1 }, .{ .hours = 24 } };
+    var sink: i64 = 0;
+    defer b.keepAlive(sink);
+    var i: u32 = 0;
+    while (try b.loop()) : (i +%= 1) {
+        const span = spans[i & 1];
+        const result = try base.checkedAddSpan(span);
+        defer result.deinit();
+        sink +%= result.timestamp.seconds +% result.offset.seconds;
+        sink +%= result.datetime.time.hour;
+    }
+}
+
+pub fn benchmarkZonedDateTimeUntilFold(b: *testingx.B) !void {
+    const zone: TimeZone = try .fromTzif(std.heap.page_allocator, new_york_tzif);
+    defer zone.deinit();
+    const start: DateTime = try .init(2024, 11, 2, 1, 30, 0, 0);
+    const first: ZonedDateTime = try .fromDateTime(start, zone, .compatible);
+    defer first.deinit();
+    // 2024-11-03T01:30:00-05:00, the second occurrence in the fold.
+    const later_ts: Timestamp = try .init(1_730_615_400, 0);
+    const second: ZonedDateTime = .init(later_ts, zone);
+    defer second.deinit();
+    var sink: i64 = 0;
+    defer b.keepAlive(sink);
+    var i: u32 = 0;
+    while (try b.loop()) : (i +%= 1) {
+        const span = try first.until(second, .day);
+        sink +%= span.days * 100 + span.hours;
     }
 }
