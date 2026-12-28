@@ -22,11 +22,21 @@ pub const Error = error{
     OutOfRange,
 };
 
-/// Parse a strict RFC 3339 timestamp into an instant.
+/// The civil fields, offset, and offset-unknown marker of an RFC 3339
+/// date-time. `offset_unknown` is true for `Z`/`z` and `-00:00`, whose local
+/// offset is unknown per RFC 3339 section 4.3 as updated by RFC 9557.
+pub const Parts = struct {
+    datetime: DateTime,
+    offset: Offset,
+    offset_unknown: bool,
+};
+
+/// Parse a strict RFC 3339 date-time into its civil fields and offset.
 ///
 /// The grammar is `YYYY-MM-DD[Tt]HH:MM:SS[.fraction](Z|z|+HH:MM|-HH:MM)` over
 /// the whole input. A fraction has one to nine digits. Second 60 is rejected.
-pub fn parseTimestamp(input: []const u8) Error!Timestamp {
+/// This does not range-check the instant against `Timestamp`.
+pub fn parseDateTimeParts(input: []const u8) Error!Parts {
     // The shortest valid timestamp is `YYYY-MM-DDTHH:MM:SSZ`, 20 bytes. Every
     // separator before the fraction is at a fixed offset, so grammar errors
     // are found before any semantic validation.
@@ -95,8 +105,22 @@ pub fn parseTimestamp(input: []const u8) Error!Timestamp {
         return error.InvalidTime;
     };
     const offset: Offset = Offset.init(offset_seconds) catch return error.InvalidOffset;
-    const datetime: DateTime = .fromParts(date, time);
-    return Timestamp.fromDateTime(datetime, offset) catch |err| switch (err) {
+    const offset_unknown = sign_byte == 'Z' or sign_byte == 'z' or
+        (sign_byte == '-' and offset_seconds == 0);
+    return .{
+        .datetime = .fromParts(date, time),
+        .offset = offset,
+        .offset_unknown = offset_unknown,
+    };
+}
+
+/// Parse a strict RFC 3339 timestamp into an instant.
+///
+/// The grammar is `YYYY-MM-DD[Tt]HH:MM:SS[.fraction](Z|z|+HH:MM|-HH:MM)` over
+/// the whole input. A fraction has one to nine digits. Second 60 is rejected.
+pub fn parseTimestamp(input: []const u8) Error!Timestamp {
+    const parts = try parseDateTimeParts(input);
+    return Timestamp.fromDateTime(parts.datetime, parts.offset) catch |err| switch (err) {
         error.OutOfRange => return error.OutOfRange,
     };
 }

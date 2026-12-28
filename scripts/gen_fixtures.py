@@ -689,6 +689,444 @@ def posix_vectors():
           "tz\ttimestamp_seconds\toffset_seconds\tabbreviation\tis_dst", rows)
 
 
+
+
+# --- RFC 9557 ----------------------------------------------------------------
+
+class Rfc9557Error(Exception):
+    def __init__(self, tag):
+        super().__init__(tag)
+        self.tag = tag
+
+
+zoneinfo_cache = {}
+
+
+def zi_zone(name):
+    if name not in zoneinfo_cache:
+        path = os.path.join(OUT, "zoneinfo", name)
+        if not os.path.isfile(path):
+            raise Rfc9557Error("ZoneNotFound")
+        zoneinfo_cache[name] = zoneinfo.ZoneInfo.from_file(open(path, "rb"), key=name)
+    return zoneinfo_cache[name]
+
+
+def zi_offset_at(zone, ts):
+    d = dt.datetime.fromtimestamp(ts, dt.timezone.utc).astimezone(zone)
+    return int(d.utcoffset().total_seconds()), d
+
+
+def split_annotations(text):
+    pos = text.find("[")
+    if pos < 0:
+        return text, ""
+    return text[:pos], text[pos:]
+
+
+def parse_annotations(rest):
+    """Parse suffix per RFC 9557 4.1. Returns zone annotation or None."""
+    if rest == "":
+        return None
+    zone = None
+    seen_suffix = False
+    i = 0
+    while i < len(rest):
+        if rest[i] != "[":
+            raise Rfc9557Error("InvalidAnnotation")
+        i += 1
+        critical = False
+        if i < len(rest) and rest[i] == "!":
+            critical = True
+            i += 1
+        start = i
+        while i < len(rest) and rest[i] != "]":
+            i += 1
+        if i >= len(rest):
+            raise Rfc9557Error("InvalidAnnotation")
+        content = rest[start:i]
+        i += 1
+        if content == "":
+            raise Rfc9557Error("InvalidAnnotation")
+        if "=" in content:
+            first = content[0]
+            if not (("a" <= first <= "z") or first == "_"):
+                raise Rfc9557Error("InvalidAnnotation")
+            key, _, value = content.partition("=")
+            for ch in key[1:]:
+                if not (("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in "_-"):
+                    raise Rfc9557Error("InvalidAnnotation")
+            if value == "":
+                raise Rfc9557Error("InvalidAnnotation")
+            for comp in value.split("-"):
+                if comp == "" or not all(c.isascii() and c.isalnum() for c in comp):
+                    raise Rfc9557Error("InvalidAnnotation")
+            if critical:
+                raise Rfc9557Error("UnsupportedAnnotation")
+            seen_suffix = True
+        else:
+            if seen_suffix or zone is not None:
+                raise Rfc9557Error("InvalidAnnotation")
+            if content[0] in "+-":
+                if not re.fullmatch(r"[+-]\d{2}:\d{2}", content):
+                    raise Rfc9557Error("InvalidAnnotation")
+                oh = int(content[1:3]); om = int(content[4:6])
+                if oh > 23 or om > 59:
+                    raise Rfc9557Error("InvalidAnnotation")
+                sign = 1 if content[0] == "+" else -1
+                zone = ("offset", sign * (oh * 3600 + om * 60))
+            else:
+                for part in content.split("/"):
+                    if part in (".", "..") or part == "":
+                        raise Rfc9557Error("InvalidAnnotation")
+                    if not (part[0].isascii() and (part[0].isalpha() or part[0] in "._")):
+                        raise Rfc9557Error("InvalidAnnotation")
+                    for ch in part[1:]:
+                        if not (ch.isascii() and (ch.isalnum() or ch in "._-+")):
+                            raise Rfc9557Error("InvalidAnnotation")
+                zone = ("name", content)
+    return zone
+
+
+RFC9557_DT_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})([Tt])(\d{2}):(\d{2}):(\d{2})"
+    r"(?:\.(\d*))?([Zz]|[+-]\d{2}:\d{2})$"
+)
+
+
+def resolve_9557(text, disamb="compatible", conflict="reject"):
+    dtpart, rest = split_annotations(text)
+    m = RFC9557_DT_RE.match(dtpart)
+    if not m:
+        raise Rfc9557Error("InvalidFormat")
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    hh, mi, ss = int(m.group(5)), int(m.group(6)), int(m.group(7))
+    frac = m.group(8)
+    off_text = m.group(9)
+    if frac is not None and (len(frac) == 0 or len(frac) > 9):
+        raise Rfc9557Error("InvalidFraction")
+    days = days_from_civil(y, mo, d)
+    if civil_from_days(days) != (y, mo, d):
+        raise Rfc9557Error("InvalidDate")
+    if not (0 <= hh <= 23 and 0 <= mi <= 59 and 0 <= ss <= 59):
+        raise Rfc9557Error("InvalidTime")
+    nanos = int((frac + "0" * 9)[:9]) if frac else 0
+    civil_epoch = days * 86400 + hh * 3600 + mi * 60 + ss
+
+    zone_ann = parse_annotations(rest)
+    if zone_ann is None:
+        raise Rfc9557Error("MissingTimeZoneAnnotation")
+
+    offset_unknown = False
+    if off_text in ("Z", "z"):
+        offset_unknown = True
+        parsed_offset = 0
+    else:
+        sign = 1 if off_text[0] == "+" else -1
+        oh, om = int(off_text[1:3]), int(off_text[4:6])
+        if oh > 23 or om > 59:
+            raise Rfc9557Error("InvalidOffset")
+        parsed_offset = sign * (oh * 3600 + om * 60)
+        if off_text == "-00:00":
+            offset_unknown = True
+
+    zone = None
+    zone_name = "-"
+    fixed_offset = None
+    if zone_ann[0] == "offset":
+        fixed_offset = zone_ann[1]
+    else:
+        zone_name = zone_ann[1]
+        zone = zi_zone(zone_name)
+
+    def z_offset_at(ts):
+        if zone is not None:
+            return zi_offset_at(zone, ts)[0]
+        return fixed_offset
+
+    def resolve_civil(civil):
+        if zone is None:
+            return civil - fixed_offset
+        naive = dt.datetime(y, mo, d, hh, mi, ss)
+        d0 = naive.replace(tzinfo=zone, fold=0)
+        d1 = naive.replace(tzinfo=zone, fold=1)
+        o0 = int(d0.utcoffset().total_seconds())
+        o1 = int(d1.utcoffset().total_seconds())
+        if o0 == o1:
+            return civil - o0
+        c0 = civil - o0
+        c1 = civil - o1
+
+        def back(ts):
+            dd = dt.datetime.fromtimestamp(ts, dt.timezone.utc).astimezone(zone)
+            return (dd.year, dd.month, dd.day, dd.hour, dd.minute, dd.second) == (y, mo, d, hh, mi, ss)
+
+        b0, b1 = back(c0), back(c1)
+        if b0 and b1:
+            kind = "fold"
+        elif not b0 and not b1:
+            kind = "gap"
+        else:
+            raise AssertionError(("inconsistent fold detection", text, o0, o1, b0, b1))
+        earlier, later = min(c0, c1), max(c0, c1)
+        if disamb == "reject":
+            raise Rfc9557Error("AmbiguousFold" if kind == "fold" else "AmbiguousGap")
+        if disamb == "compatible":
+            return later if kind == "gap" else earlier
+        if disamb == "earlier":
+            return earlier
+        if disamb == "later":
+            return later
+        raise AssertionError(disamb)
+
+    if offset_unknown:
+        ts = civil_epoch
+        offset = z_offset_at(ts)
+    elif conflict == "always_time_zone":
+        ts = resolve_civil(civil_epoch)
+        offset = z_offset_at(ts)
+    elif conflict == "always_offset":
+        ts = civil_epoch - parsed_offset
+        offset = z_offset_at(ts)
+    else:
+        ts_from_offset = civil_epoch - parsed_offset
+        zone_off = z_offset_at(ts_from_offset)
+        if zone_off == parsed_offset:
+            ts = ts_from_offset
+            offset = parsed_offset
+        elif conflict == "reject":
+            raise Rfc9557Error("OffsetConflict")
+        elif conflict == "prefer_offset":
+            ts = resolve_civil(civil_epoch)
+            offset = z_offset_at(ts)
+        else:
+            raise AssertionError(conflict)
+
+    if not (-377705023201 <= ts <= 253402207200):
+        raise Rfc9557Error("OutOfRange")
+
+    days2, sod = divmod(ts + offset, 86400)
+    cy, cm, cd = civil_from_days(days2)
+    ch, rem = divmod(sod, 3600)
+    cmi, cs = divmod(rem, 60)
+    if not (0 <= cy <= 9999):
+        canonical = "-"
+    else:
+        fracstr = ""
+        if nanos:
+            fracstr = "." + f"{nanos:09d}".rstrip("0")
+        sign = "-" if offset < 0 else "+"
+        oa = abs(offset)
+        oh, orem = divmod(oa, 3600)
+        omin = orem // 60
+        if orem % 60 >= 30:
+            omin += 1
+        if omin == 60:
+            oh += 1
+            omin = 0
+        offstr = f"{sign}{oh:02d}:{omin:02d}"
+        ann = zone_name if zone_name != "-" else offstr
+        canonical = f"{cy:04d}-{cm:02d}-{cd:02d}T{ch:02d}:{cmi:02d}:{cs:02d}{fracstr}{offstr}[{ann}]"
+    return ts, nanos, offset, zone_name, canonical
+
+
+def rfc9557_vectors():
+    rows = []
+
+    def ok(text, disamb="compatible", conflict="reject"):
+        try:
+            ts, ns, off, zn, canon = resolve_9557(text, disamb, conflict)
+        except Rfc9557Error as e:
+            raise AssertionError(("expected ok", text, disamb, conflict, e.tag))
+        rows.append(("ok", "-", disamb, conflict, ts, ns, off, zn, canon, text))
+
+    def err(tag, text, disamb="compatible", conflict="reject"):
+        try:
+            resolve_9557(text, disamb, conflict)
+        except Rfc9557Error as e:
+            if e.tag != tag:
+                raise AssertionError(("wrong error", text, disamb, conflict, e.tag, tag))
+            rows.append(("err", tag, disamb, conflict, "-", "-", "-", "-", "-", text))
+            return
+        raise AssertionError(("expected error", text, disamb, conflict, tag))
+
+    # Valid basic forms.
+    ok("2024-06-15T12:34:56-04:00[America/New_York]")
+    ok("2024-06-15T12:34:56.123-04:00[America/New_York]")
+    ok("2024-06-15T12:34:56.123456789-04:00[America/New_York]")
+    ok("2024-01-15T12:00:00-05:00[America/New_York]")
+    ok("2024-01-15T12:00:00.000000001-05:00[America/New_York]")
+    ok("2024-06-15T16:34:56Z[America/New_York]")
+    ok("2024-06-15T16:34:56z[America/New_York]")
+    ok("2024-06-15T16:34:56-00:00[America/New_York]")
+    ok("2024-06-15t16:34:56-00:00[America/New_York]")
+    ok("2024-01-15T12:00:00Z[America/New_York]")
+    ok("2024-07-08T00:14:07Z[Europe/Dublin]")
+    ok("2024-01-08T00:14:07Z[Europe/Dublin]")
+    ok("2024-01-08T00:14:07+00:00[Europe/Dublin]")
+    ok("2024-07-08T00:14:07+01:00[Europe/Dublin]")
+    ok("2024-01-15T12:00:00-03:30[America/St_Johns]")
+    ok("2024-06-15T12:34:56+05:45[Asia/Kathmandu]")
+    ok("2024-06-15T12:34:56+09:00[Asia/Tokyo]")
+    ok("2024-06-15T12:34:56+00:00[Etc/UTC]")
+    ok("2024-06-15T12:34:56Z[Etc/UTC]")
+    ok("2024-06-15T12:34:56-00:00[Etc/UTC]")
+    ok("2024-06-15T12:00:00Z[UTC]")
+    ok("2024-06-15T12:00:00+05:30[+05:30]")
+    ok("2024-06-15T12:00:00-04:00[-04:00]")
+    ok("2024-06-15T12:00:00+00:00[+00:00]")
+    ok("2024-06-15T12:00:00+05:30[!+05:30]")
+    ok("2024-06-15T12:00:00Z[!America/New_York]")
+    ok("2024-06-15T12:00:00Z[+05:30]")
+    ok("2024-06-15T12:34:56Z[America/New_York][u-ca=iso8601]")
+    ok("2024-06-15T12:34:56Z[America/New_York][_foo=bar][_baz=bat]")
+    ok("2024-06-15T12:34:56Z[America/New_York][u-ca=chinese-japanese-russian]")
+    ok("2024-06-15T12:34:56Z[America/New_York][u-ca=iso8601][u-ca=hebrew]")
+
+    # Boundary instants and sub-minute offsets.
+    ok("1970-01-01T00:00:00Z[Etc/UTC]")
+    ok("1969-12-31T23:59:59.999999999Z[Etc/UTC]")
+    ok("9999-12-30T22:00:00.999999999Z[Etc/UTC]")
+    ok("1850-01-01T04:56:02Z[America/New_York]")
+    ok("1880-01-01T00:00:00Z[Asia/Tokyo]")
+    ok("0000-01-01T00:00:00+23:59[+00:00]", conflict="always_offset")
+
+    # Gap and fold disambiguation through always_time_zone, with a numeric
+    # offset that is ignored.
+    zones = (
+        ("America/New_York", "2024-03-10T02:30:00", "2024-11-03T01:30:00", "-05:00", "-04:00"),
+        ("Australia/Lord_Howe", "2024-10-06T02:15:00", "2024-04-07T01:45:00", "+10:30", "+11:00"),
+        ("Europe/Dublin", "2024-03-31T01:30:00", "2024-10-27T01:30:00", "+00:00", "+01:00"),
+        ("Asia/Jerusalem", "2024-03-29T02:30:00", "2024-10-27T01:30:00", "+02:00", "+03:00"),
+        ("America/St_Johns", "2024-03-10T02:30:00", "2024-11-03T01:30:00", "-03:30", "-02:30"),
+    )
+    for zone, gap, fold, std, dst in zones:
+        for t, off in ((gap, std), (fold, std)):
+            text = f"{t}{off}[{zone}]"
+            for d in ("compatible", "earlier", "later"):
+                ok(text, disamb=d, conflict="always_time_zone")
+            err("AmbiguousGap" if t == gap else "AmbiguousFold", text,
+                disamb="reject", conflict="always_time_zone")
+        # Gap with the post-transition offset under always_offset keeps the
+        # numeric-offset instant and takes the zone's offset at that instant.
+        for d in ("compatible", "earlier", "later"):
+            ok(f"{gap}{std}[{zone}]", disamb=d, conflict="always_offset")
+            ok(f"{gap}{dst}[{zone}]", disamb=d, conflict="always_offset")
+    ok("2011-12-30T12:00:00-10:00[Pacific/Apia]", disamb="compatible", conflict="always_time_zone")
+    ok("2011-12-30T12:00:00-10:00[Pacific/Apia]", disamb="earlier", conflict="always_time_zone")
+    ok("2011-12-30T12:00:00-10:00[Pacific/Apia]", disamb="later", conflict="always_time_zone")
+    err("AmbiguousGap", "2011-12-30T12:00:00-10:00[Pacific/Apia]",
+        disamb="reject", conflict="always_time_zone")
+
+    # Offset conflicts under each policy.
+    err("OffsetConflict", "2024-03-10T02:30:00-05:00[America/New_York]")
+    err("OffsetConflict", "2024-03-10T02:30:00-04:00[America/New_York]")
+    err("OffsetConflict", "2024-07-08T00:14:07+02:00[Europe/Dublin]")
+    err("OffsetConflict", "2024-01-08T00:14:07+01:00[Europe/Dublin]")
+    err("OffsetConflict", "2024-06-15T12:00:00+03:00[+05:30]")
+    ok("2024-03-10T02:30:00-05:00[America/New_York]", conflict="always_offset")
+    ok("2024-03-10T02:30:00-04:00[America/New_York]", conflict="always_offset")
+    ok("2024-03-10T02:30:00-05:00[America/New_York]", conflict="always_time_zone")
+    ok("2024-03-10T02:30:00-04:00[America/New_York]", conflict="always_time_zone")
+    ok("2024-07-08T00:14:07+02:00[Europe/Dublin]", conflict="always_offset")
+    ok("2024-07-08T00:14:07+02:00[Europe/Dublin]", conflict="always_time_zone")
+    ok("2024-06-15T12:00:00+03:00[+05:30]", conflict="always_offset")
+    ok("2024-06-15T12:00:00+03:00[+05:30]", conflict="always_time_zone")
+    # prefer_offset: consistent fold offset is kept; inconsistent offsets
+    # fall back to the zone (compatible) resolution.
+    ok("2024-11-03T01:30:00-05:00[America/New_York]", conflict="prefer_offset")
+    ok("2024-11-03T01:30:00-04:00[America/New_York]", conflict="prefer_offset")
+    ok("2024-11-03T01:30:00-05:00[America/New_York]", disamb="later", conflict="prefer_offset")
+    ok("2024-03-10T02:30:00-05:00[America/New_York]", conflict="prefer_offset")
+    ok("2024-03-10T02:30:00-04:00[America/New_York]", conflict="prefer_offset")
+    err("AmbiguousGap", "2024-03-10T02:30:00-05:00[America/New_York]",
+        disamb="reject", conflict="prefer_offset")
+    err("AmbiguousFold", "2024-11-03T01:30:00-05:00[America/New_York]",
+        disamb="reject", conflict="always_time_zone")
+    ok("2024-11-03T01:30:00-05:00[America/New_York]", disamb="later", conflict="always_time_zone")
+    ok("2024-07-08T00:14:07+02:00[Europe/Dublin]", conflict="prefer_offset")
+
+    # Annotation syntax errors.
+    for text in (
+        "2024-06-15T12:00:00Z[",
+        "2024-06-15T12:00:00Z[]",
+        "2024-06-15T12:00:00Z[!]",
+        "2024-06-15T12:00:00Z[0Foo]",
+        "2024-06-15T12:00:00Z[Foo/0Bar]",
+        "2024-06-15T12:00:00Z[America//New_York]",
+        "2024-06-15T12:00:00Z[/America]",
+        "2024-06-15T12:00:00Z[America/]",
+        "2024-06-15T12:00:00Z[.]",
+        "2024-06-15T12:00:00Z[..]",
+        "2024-06-15T12:00:00Z[America/..]",
+        "2024-06-15T12:00:00Z[+26:00]",
+        "2024-06-15T12:00:00Z[+05:60]",
+        "2024-06-15T12:00:00Z[-00]",
+        "2024-06-15T12:00:00Z[+05:30:00]",
+        "2024-06-15T12:00:00Z[America/New_York][",
+        "2024-06-15T12:00:00Z[America/New_York][&",
+        "2024-06-15T12:00:00Z[America/New_York][abc",
+        "2024-06-15T12:00:00Z[America/New_York][abc^",
+        "2024-06-15T12:00:00Z[America/New_York][abc=]",
+        "2024-06-15T12:00:00Z[America/New_York][abc=^",
+        "2024-06-15T12:00:00Z[America/New_York][abc=123*",
+        "2024-06-15T12:00:00Z[America/New_York][abc=a--b]",
+        "2024-06-15T12:00:00Z[America/New_York][abc=a_b]",
+        "2024-06-15T12:00:00Z[America/New_York][ABC=bar]",
+        "2024-06-15T12:00:00Z[u-ca=iso8601][America/New_York]",
+        "2024-06-15T12:00:00Z[America/New_York][America/New_York]",
+        "2024-06-15T12:00:00Z[Foo=Bar]",
+        "2024-06-15T12:00:00Z[America/New_York] ",
+        "2024-06-15T12:00:00Z[America/New_York]x",
+    ):
+        err("InvalidAnnotation", text)
+    err("InvalidFormat", "2024-06-15T12:34:56[America/New_York]")
+    err("InvalidFraction", "2024-06-15T12:34:56.Z[America/New_York]")
+
+    # Missing zone annotation (RFC 9557 requires one for ZonedDateTime).
+    for text in (
+        "2024-06-15T12:00:00+05:30",
+        "2024-06-15T12:00:00-04:00",
+        "2024-06-15T12:00:00Z",
+        "2024-06-15T12:00:00-00:00",
+        "2024-06-15T12:00:00+00:00",
+        "2024-06-15T12:00:00Z[u-ca=iso8601]",
+    ):
+        err("MissingTimeZoneAnnotation", text)
+
+    # Critical suffix tags we do not support.
+    for text in (
+        "2024-06-15T12:00:00Z[!u-ca=iso8601]",
+        "2024-06-15T12:00:00Z[America/New_York][!foo=bar]",
+        "2024-06-15T12:00:00Z[America/New_York][u-ca=iso8601][!foo=bar]",
+    ):
+        err("UnsupportedAnnotation", text)
+
+    # Unknown zones.
+    err("ZoneNotFound", "2024-06-15T12:00:00Z[Foo]")
+    err("ZoneNotFound", "2024-06-15T12:00:00Z[America/Nowhere]")
+    err("ZoneNotFound", "2024-06-15T12:00:00Z[america/new_york]")
+
+    # Date/time errors reuse the RFC 3339 classifications.
+    err("InvalidDate", "2024-02-30T00:00:00Z[UTC]")
+    err("InvalidDate", "2023-02-29T00:00:00Z[America/New_York]")
+    err("InvalidTime", "2024-06-15T12:34:60Z[America/New_York]")
+    err("InvalidTime", "2024-06-15T24:00:00Z[America/New_York]")
+    err("InvalidFraction", "2024-06-15T12:34:56.1234567890Z[America/New_York]")
+    err("InvalidFraction", "2024-06-15T12:34:56.Z[America/New_York]")
+    err("InvalidOffset", "2024-06-15T12:34:56+24:00[America/New_York]")
+    err("InvalidOffset", "2024-06-15T12:34:56+00:60[America/New_York]")
+    err("InvalidFormat", "2024-06-15 12:34:56Z[America/New_York]")
+    err("InvalidFormat", "2024-06-15T12:34:56")
+    err("InvalidFormat", "2024-06-15T12:34Z[America/New_York]")
+    err("InvalidFormat", "2024-06-15T12:34:56+0530[America/New_York]")
+    err("OutOfRange", "9999-12-31T23:59:59Z[America/New_York]")
+    err("OutOfRange", "9999-12-30T22:00:01Z[America/New_York]")
+
+    write("rfc9557.tsv",
+          "kind\texpected_error\tdisambiguation\toffset_conflict\tseconds\tnanos\toffset_seconds\tzone\tcanonical\tinput",
+          rows)
+
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     os.makedirs(OUT, exist_ok=True)
@@ -696,3 +1134,4 @@ if __name__ == "__main__":
     civil_vectors()
     zone_vectors()
     posix_vectors()
+    rfc9557_vectors()
