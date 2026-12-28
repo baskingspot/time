@@ -784,3 +784,62 @@ test "TZif leap-second records are validated then ignored" {
         try expectTzifError(buf, error.InvalidTzif);
     }
 }
+
+test "TZif v1 block is validated even when skipped" {
+    const ny = try fixtureBytes("America/New_York");
+    var scratch: [4096]u8 = undefined;
+    // v1 transition type indices start at 44 + 236 * 4 = 988.
+    const buf = try copyInto(&scratch, ny);
+    buf[988] = 6;
+    try expectTzifError(buf, error.InvalidTzif);
+}
+
+test "TZif footer must agree with the last transition" {
+    const ny = try fixtureBytes("America/New_York");
+    var scratch: [4096]u8 = undefined;
+    {
+        const buf = try copyInto(&scratch, ny);
+        const footer = "\nEST6EDT,M3.2.0,M11.1.0\n";
+        @memcpy(buf[3528 .. 3528 + footer.len], footer);
+        try expectTzifError(buf[0 .. 3528 + footer.len], error.InvalidTzif);
+    }
+    {
+        const buf = try copyInto(&scratch, ny);
+        const footer = "\nFOO5EDT,M3.2.0,M11.1.0\n";
+        @memcpy(buf[3528 .. 3528 + footer.len], footer);
+        try expectTzifError(buf[0 .. 3528 + footer.len], error.InvalidTzif);
+    }
+}
+
+test "civil extremes with offsets return OutOfRange" {
+    const tokyo: TimeZone = try .fromTzif(
+        testing.allocator,
+        try fixtureBytes("Asia/Tokyo"),
+    );
+    defer tokyo.deinit();
+    // Tokyo's pre-first-transition LMT is +9:19:59; DateTime.min minus that
+    // offset falls below Timestamp.min.
+    try testing.expectError(error.OutOfRange, tokyo.toTimestamp(DateTime.min, .compatible));
+    // At DateTime.max, Tokyo's +09:00 pushes the instant past Timestamp.max.
+    try testing.expectError(error.OutOfRange, tokyo.toTimestamp(DateTime.max, .compatible));
+
+    const utc: TimeZone = .utc(testing.allocator);
+    defer utc.deinit();
+    // Both civil extremes are outside Timestamp at UTC; the bounds only meet
+    // at the maximum offsets (DateTime.min with Offset.min, DateTime.max with
+    // Offset.max).
+    try testing.expectError(error.OutOfRange, utc.toTimestamp(DateTime.min, .compatible));
+    try testing.expectError(error.OutOfRange, utc.toTimestamp(DateTime.max, .compatible));
+
+    const west: TimeZone = .fixed(testing.allocator, Offset.min);
+    defer west.deinit();
+    const min_ts = try west.toTimestamp(DateTime.min, .compatible);
+    try testing.expectEqual(Timestamp.min.seconds, min_ts.seconds);
+    try testing.expectEqual(Timestamp.min.nanoseconds, min_ts.nanoseconds);
+
+    const east: TimeZone = .fixed(testing.allocator, Offset.max);
+    defer east.deinit();
+    const max_ts = try east.toTimestamp(DateTime.max, .compatible);
+    try testing.expectEqual(Timestamp.max.seconds, max_ts.seconds);
+    try testing.expectEqual(Timestamp.max.nanoseconds, max_ts.nanoseconds);
+}
