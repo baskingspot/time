@@ -625,3 +625,86 @@ test "round with relative calendar units" {
     try testing.expectEqual(@as(i64, 9), rounded.months);
     try testing.expectEqual(@as(i64, 0), rounded.days);
 }
+
+test "jiff invariant rounding examples" {
+    const raw: Span = .{ .nanoseconds = 123_456_789_123_456_789 };
+    const by_hour = try raw.round(.{ .largest = .hour });
+    try testing.expectEqual(@as(i64, 34_293), by_hour.hours);
+    try testing.expectEqual(@as(i64, 33), by_hour.minutes);
+    try testing.expectEqual(@as(i64, 9), by_hour.seconds);
+    try testing.expectEqual(@as(i64, 123), by_hour.milliseconds);
+    try testing.expectEqual(@as(i64, 456), by_hour.microseconds);
+    try testing.expectEqual(@as(i64, 789), by_hour.nanoseconds);
+
+    const by_day = try raw.round(.{ .largest = .day, .relative = .{ .days_are_24_hours = {} } });
+    try testing.expectEqual(@as(i64, 1428), by_day.days);
+    try testing.expectEqual(@as(i64, 21), by_day.hours);
+
+    const near_hour = try raw.round(.{ .smallest = .hour });
+    try testing.expectEqual(@as(i64, 34_294), near_hour.hours);
+    try testing.expectEqual(@as(i64, 0), near_hour.minutes);
+}
+
+test "jiff half-hour rounding and totals" {
+    const s: Span = .{ .hours = 23, .minutes = 50, .seconds = 3, .milliseconds = 123 };
+    const rounded = try s.round(.{ .smallest = .minute, .increment = 30 });
+    try testing.expectEqual(@as(i64, 24), rounded.hours);
+    try testing.expectEqual(@as(i64, 0), rounded.minutes);
+
+    const t: Span = .{ .hours = 3, .minutes = 10 };
+    try testing.expectEqual(@as(f64, 11_400.0), try t.total(.second, .{}));
+}
+
+test "jiff calendar rebalance and totals" {
+    const relative: RoundOptions = .{
+        .largest = .year,
+        .relative = .{ .date = Date{ .year = 2000, .month = 1, .day = 1 } },
+    };
+    const s: Span = .{ .days = 1000 };
+    const rounded = try s.round(relative);
+    try testing.expectEqual(@as(i64, 2), rounded.years);
+    try testing.expectEqual(@as(i64, 8), rounded.months);
+    try testing.expectEqual(@as(i64, 26), rounded.days);
+
+    const month: TotalOptions = .{
+        .relative = .{ .date = Date{ .year = 2024, .month = 1, .day = 1 } },
+    };
+    const one_month: Span = .{ .months = 1 };
+    try testing.expectEqual(@as(f64, 31.0), try one_month.total(.day, month));
+    const ten: Span = .{ .months = 10, .days = 15 };
+    const trunc: RoundOptions = .{
+        .smallest = .month,
+        .increment = 3,
+        .mode = .trunc,
+        .relative = .{ .date = Date{ .year = 2024, .month = 1, .day = 1 } },
+    };
+    const q = try ten.round(trunc);
+    try testing.expectEqual(@as(i64, 9), q.months);
+    try testing.expectEqual(@as(i64, 0), q.days);
+}
+
+test "jiff civil arithmetic examples" {
+    const d: Date = try .init(2024, 1, 31);
+    const plus_month = try d.checkedAdd(.{ .months = 1 });
+    try testing.expectEqual(@as(u8, 2), plus_month.month);
+    try testing.expectEqual(@as(u8, 29), plus_month.day);
+    const mar31: Date = try .init(2024, 3, 31);
+    const plus_23h = try mar31.checkedAdd(.{ .hours = 23 });
+    try testing.expectEqual(mar31, plus_23h);
+    const plus_28h = try mar31.checkedAdd(.{ .hours = 28 });
+    try testing.expectEqual(@as(u8, 4), plus_28h.month);
+    try testing.expectEqual(@as(u8, 1), plus_28h.day);
+
+    const d1: Date = try .init(1995, 12, 7);
+    const d2: Date = try .init(2019, 1, 31);
+    const span = try d1.untilSpan(d2, .year);
+    try testing.expectEqual(@as(i64, 23), span.years);
+    try testing.expectEqual(@as(i64, 1), span.months);
+    try testing.expectEqual(@as(i64, 24), span.days);
+
+    const dt1: DateTime = try .init(2024, 3, 2, 0, 0, 0, 0);
+    const dt2: DateTime = try .init(2024, 5, 1, 0, 0, 0, 0);
+    const diff = try dt1.until(dt2, .month);
+    try testing.expectEqual(@as(i64, 1), diff.months);
+    try testing.expectEqual(@as(i64, 29), diff.days);
+}
