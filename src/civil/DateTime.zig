@@ -3,7 +3,6 @@
 const std = @import("std");
 const math = std.math;
 const testing = std.testing;
-const std_time = std.time;
 
 const SignedDuration = @import("../SignedDuration.zig");
 const Span = @import("../Span.zig");
@@ -55,7 +54,7 @@ pub fn eql(self: DateTime, other: DateTime) bool {
 
 /// Civil nanoseconds since the Unix epoch (1970-01-01T00:00:00).
 pub fn toUnixEpochNanoseconds(self: DateTime) i128 {
-    return @as(i128, self.date.toUnixEpochDay()) * std_time.ns_per_day +
+    return @as(i128, self.date.toUnixEpochDay()) * std.time.ns_per_day +
         self.time.toNanosecondOfDay();
 }
 
@@ -96,8 +95,8 @@ pub fn checkedAdd(self: DateTime, span: Span) !DateTime {
         return .{ .date = date, .time = self.time };
     }
     const sum: i128 = @as(i128, self.time.toNanosecondOfDay()) + time_part.timeNanoseconds();
-    const leftover_days = @divFloor(sum, std_time.ns_per_day);
-    const time = timeFromTod(@mod(sum, std_time.ns_per_day));
+    const leftover_days = @divFloor(sum, std.time.ns_per_day);
+    const time = timeFromTod(@mod(sum, std.time.ns_per_day));
     var date = self.date;
     if (!calendar_part.isZero()) date = try date.checkedAdd(calendar_part);
     date = try date.addDaysI128(leftover_days);
@@ -111,8 +110,8 @@ pub fn checkedSub(self: DateTime, span: Span) !DateTime {
 
 pub fn checkedAddDuration(self: DateTime, duration: SignedDuration) !DateTime {
     const sum: i128 = @as(i128, self.time.toNanosecondOfDay()) + duration.asNanoseconds();
-    const leftover_days = @divFloor(sum, std_time.ns_per_day);
-    const time = timeFromTod(@mod(sum, std_time.ns_per_day));
+    const leftover_days = @divFloor(sum, std.time.ns_per_day);
+    const time = timeFromTod(@mod(sum, std.time.ns_per_day));
     const date = try self.date.addDaysI128(leftover_days);
     return .{ .date = date, .time = time };
 }
@@ -137,10 +136,10 @@ pub fn until(self: DateTime, other: DateTime, largest: Unit) !Span {
     if (tdiff != 0 and math.sign(tdiff) != sign) {
         if (sign > 0) {
             date2 = try date2.yesterday();
-            tdiff += std_time.ns_per_day;
+            tdiff += std.time.ns_per_day;
         } else {
             date2 = try date2.tomorrow();
-            tdiff -= std_time.ns_per_day;
+            tdiff -= std.time.ns_per_day;
         }
     }
     const date_span = try self.date.untilSpan(date2, largest);
@@ -157,8 +156,8 @@ pub fn since(self: DateTime, other: DateTime, largest: Unit) !Span {
 }
 
 fn timeFromTod(tod: i128) Time {
-    const secs: u32 = @intCast(@divFloor(tod, std_time.ns_per_s));
-    const nanos: u32 = @intCast(@mod(tod, std_time.ns_per_s));
+    const secs: u32 = @intCast(@divFloor(tod, std.time.ns_per_s));
+    const nanos: u32 = @intCast(@mod(tod, std.time.ns_per_s));
     return .fromSecondOfDay(secs, nanos);
 }
 

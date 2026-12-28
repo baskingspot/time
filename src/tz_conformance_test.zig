@@ -9,7 +9,7 @@ const std = @import("std");
 const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
-const std_time = std.time;
+const time = std.time;
 
 const DateTime = @import("civil/DateTime.zig");
 const Offset = @import("Offset.zig");
@@ -30,7 +30,7 @@ const zone_ambiguous_fixture = @embedFile("fixtures/zone_ambiguous.tsv");
 const posix_fixture = @embedFile("fixtures/posix_tz.tsv");
 
 fn civilEpochSeconds(dt: DateTime) i64 {
-    return @as(i64, dt.date.toUnixEpochDay()) * std_time.s_per_day +
+    return @as(i64, dt.date.toUnixEpochDay()) * time.s_per_day +
         dt.time.toSecondOfDay();
 }
 

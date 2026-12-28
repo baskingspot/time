@@ -12,7 +12,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const std_time = std.time;
+const time = std.time;
 
 const Date = @import("../civil/Date.zig");
 const DateTime = @import("../civil/DateTime.zig");
@@ -442,8 +442,8 @@ fn readI64(bytes: []const u8, at: usize) i64 {
 }
 
 fn civilFromSeconds(secs: i64) DateTime {
-    const epoch_day = @divFloor(secs, std_time.s_per_day);
-    const second_of_day: u32 = @intCast(@mod(secs, std_time.s_per_day));
+    const epoch_day = @divFloor(secs, time.s_per_day);
+    const second_of_day: u32 = @intCast(@mod(secs, time.s_per_day));
     const date = Date.fromUnixEpochDay(@intCast(epoch_day)) catch unreachable;
     return .fromParts(date, Time.fromSecondOfDay(second_of_day, 0));
 }
