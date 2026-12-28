@@ -5,6 +5,7 @@ const testingx = @import("testingx");
 const time = @import("time");
 const Date = time.civil.Date;
 const DateTime = time.civil.DateTime;
+const IsoWeekDate = time.civil.IsoWeekDate;
 
 const count = 64;
 
@@ -22,6 +23,22 @@ fn makeDates() [count]Date {
         date.* = makeDate(@intCast(index));
     }
     return dates;
+}
+
+fn makeIsoWeekDates() [count]IsoWeekDate {
+    var weekdates: [count]IsoWeekDate = undefined;
+    for (&weekdates, 0..) |*weekdate, index| {
+        weekdate.* = makeDate(@intCast(index)).toIsoWeekDate();
+    }
+    return weekdates;
+}
+
+fn makeYears() [count]i16 {
+    var years: [count]i16 = undefined;
+    for (&years, 0..) |*year, index| {
+        year.* = @intCast(-9999 + @as(i32, @intCast(index)) * 313);
+    }
+    return years;
 }
 
 pub fn benchmarkDateToUnixEpochDay(b: *testingx.B) !void {
@@ -79,6 +96,29 @@ pub fn benchmarkDateToIsoWeekDate(b: *testingx.B) !void {
         const date = b.blackBox(&dates[@intCast(i & (count - 1))]);
         const iso = date.toIsoWeekDate();
         sink +%= @as(i32, iso.year) + iso.week;
+    }
+}
+
+pub fn benchmarkIsoWeekDateToDate(b: *testingx.B) !void {
+    const weekdates = makeIsoWeekDates();
+    var sink: i32 = 0;
+    defer b.keepAlive(sink);
+    var i: u32 = 0;
+    while (try b.loop()) : (i +%= 1) {
+        const weekdate = b.blackBox(&weekdates[@intCast(i & (count - 1))]);
+        const date = weekdate.toDate();
+        sink +%= @as(i32, date.year) + date.month + date.day;
+    }
+}
+
+pub fn benchmarkIsLongIsoWeekYear(b: *testingx.B) !void {
+    const years = makeYears();
+    var sink: u8 = 0;
+    defer b.keepAlive(sink);
+    var i: u32 = 0;
+    while (try b.loop()) : (i +%= 1) {
+        const year = b.blackBox(&years[@intCast(i & (count - 1))]);
+        sink +%= @intFromBool(IsoWeekDate.isLongIsoWeekYear(year.*));
     }
 }
 

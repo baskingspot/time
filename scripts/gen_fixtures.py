@@ -335,6 +335,49 @@ def rfc3339_vectors():
 
 # --- Civil -------------------------------------------------------------------
 
+def civil_extreme_vectors():
+    dates = [
+        (-9999, 1, 1), (-9999, 1, 4), (-9999, 12, 28), (-9999, 12, 31),
+        (-9998, 1, 1),
+        (-401, 1, 1), (-400, 1, 1), (-400, 2, 28), (-400, 2, 29),
+        (-400, 12, 31),
+        (-101, 1, 1), (-100, 1, 1), (-100, 2, 28), (-100, 3, 1),
+        (-100, 12, 31),
+        (-5, 1, 1), (-4, 2, 28), (-4, 2, 29), (-4, 3, 1),
+        (-1, 1, 1), (-1, 12, 31),
+        (0, 1, 1), (0, 2, 29), (0, 3, 1), (0, 12, 31),
+        (1, 1, 1), (4, 2, 29),
+        (100, 2, 28), (100, 3, 1),
+        (400, 2, 29),
+        (1582, 10, 4), (1582, 10, 15),
+        (1900, 2, 28), (1900, 3, 1),
+        (1970, 1, 1),
+        (2000, 2, 29), (2024, 2, 29), (2024, 12, 31), (2025, 1, 1),
+        (9998, 12, 31),
+        (9999, 1, 1), (9999, 2, 28), (9999, 3, 1), (9999, 12, 28),
+        (9999, 12, 31),
+    ]
+    rows = []
+    for y, m, d in dates:
+        epoch = days_from_civil(y, m, d)
+        assert civil_from_days(epoch) == (y, m, d)
+        if y >= 1:
+            pyd = dt.date(y, m, d)
+            assert (pyd - dt.date(1970, 1, 1)).days == epoch
+            iso = pyd.isocalendar()
+            iso_year, iso_week, iso_weekday = iso.year, iso.week, iso.weekday
+        else:
+            k = max(1, (1 - y + 399) // 400)
+            pyd = dt.date(y + 400 * k, m, d)
+            iso = pyd.isocalendar()
+            iso_year = iso.year - 400 * k
+            iso_week = iso.week
+            iso_weekday = iso.weekday
+        rows.append((y, m, d, epoch, iso_year, iso_week, iso_weekday))
+    write("civil_extremes.tsv",
+          "year\tmonth\tday\tepoch_day\tiso_year\tiso_week\tiso_weekday", rows)
+
+
 def civil_vectors():
     rows = []
     dates = []
@@ -2685,6 +2728,7 @@ if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     os.makedirs(OUT, exist_ok=True)
     rfc3339_vectors()
+    civil_extreme_vectors()
     civil_vectors()
     zone_vectors()
     posix_vectors()

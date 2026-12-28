@@ -13,6 +13,7 @@ const IsoWeekDate = @import("civil/IsoWeekDate.zig");
 const Weekday = @import("civil/weekday.zig").Weekday;
 
 const civil_days_fixture = @embedFile("fixtures/civil_days.tsv");
+const civil_extremes_fixture = @embedFile("fixtures/civil_extremes.tsv");
 const iso_weeks_fixture = @embedFile("fixtures/iso_weeks.tsv");
 const date_add_days_fixture = @embedFile("fixtures/date_add_days.tsv");
 const invalid_dates_fixture = @embedFile("fixtures/civil_invalid_dates.tsv");
@@ -46,6 +47,36 @@ test "civil day, weekday, and epoch-day vectors" {
         count += 1;
     }
     try testing.expect(count >= 150);
+}
+
+test "civil extreme bounds and ISO week dates" {
+    var lines = std.mem.splitScalar(u8, civil_extremes_fixture, '\n');
+    var count: usize = 0;
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#') continue;
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const year = try parseNumber(i16, try nextField(&fields));
+        const month = try parseNumber(u8, try nextField(&fields));
+        const day = try parseNumber(u8, try nextField(&fields));
+        const epoch_day = try parseNumber(i32, try nextField(&fields));
+        const iso_year = try parseNumber(i16, try nextField(&fields));
+        const iso_week = try parseNumber(u8, try nextField(&fields));
+        const iso_weekday = try parseNumber(u8, try nextField(&fields));
+        try testing.expect(fields.next() == null);
+
+        const date: Date = try .init(year, month, day);
+        try testing.expectEqual(epoch_day, date.toUnixEpochDay());
+        try testing.expectEqual(date, try Date.fromUnixEpochDay(epoch_day));
+        const iso = date.toIsoWeekDate();
+        try testing.expectEqual(iso_year, iso.year);
+        try testing.expectEqual(iso_week, iso.week);
+        try testing.expectEqual(iso_weekday, iso.weekday.toMondayZeroOffset() + 1);
+        try testing.expectEqual(date, iso.toDate());
+        const built: IsoWeekDate = try .init(iso_year, iso_week, iso.weekday);
+        try testing.expectEqual(date, built.toDate());
+        count += 1;
+    }
+    try testing.expect(count >= 40);
 }
 
 test "ISO week date vectors" {

@@ -2,8 +2,11 @@
 
 Date: 2026-12-28. Status: milestones 1 and 2 implemented. The API below matches
 `src/`; see `CHANGELOG.md` for the landed surface. Sources: `research/zeit-vs-jiff.md`, `baskingspot/ideas#31`,
-jiff `91ca39d` (`DESIGN.md` and `crates/jiff/src`), RFC 3339, RFC 8536, and
-IANA tzdata 2026f on this host (`/etc/zoneinfo`).
+jiff `91ca39d` (`DESIGN.md` and `crates/jiff/src`), Ben Joffe's
+date and time articles at https://www.benjoffe.com/ (fast-date, fast-date-64,
+fast-leap-year, fast-day-of-week, fast-time-of-day, fast-iso-week-date, and
+fast-floordiv), RFC 3339, RFC 8536, and IANA tzdata 2026f on this host
+(`/etc/zoneinfo`).
 
 ## Scope
 
@@ -98,11 +101,18 @@ holds the `Weekday` enum and its methods, lowercase because the file has no
 top-level fields (ziglint Z040).
 
 The proleptic Gregorian calendar includes year `0`. Conversion to and from
-Unix epoch days uses the Neri-Schneider algorithms (branchless, no division
-where possible) and is tested exhaustively over the full `Date` range. The
-epoch day range is -4,371,587..=2,932,896 (`Date.min..Date.max`, 7,304,483
-days). Weekday derives from epoch day with 1970-01-01 = Thursday
-(`-9999-01-01` is Monday, `9999-12-31` is Friday).
+Unix epoch days, leap years, weekdays, time of day, and ISO week dates use
+Ben Joffe's algorithms: fast-date-64 for `civilFromDays` (with the article's
+ARM and x64 scales), the fast-date inverse for `daysFromCivil`, fast-leap-year
+for `isLeapYear`, fast-day-of-week for `weekdayIndex`, fast-time-of-day for
+`Timestamp` clock parts, fast-iso-week-date for `Date.toIsoWeekDate` and
+`IsoWeekDate.toDate`, and the Robison `/100` floor division from fast-floordiv
+for the ISO week algorithms. Howard Hinnant's days-from-civil and
+civil-from-days functions remain as test-only references, alongside the
+day-of-year reference for ISO week conversion. The epoch day range is
+-4,371,587..=2,932,896 (`Date.min..Date.max`, 7,304,483 days). Weekday derives
+from epoch day with 1970-01-01 = Thursday (`-9999-01-01` is Monday,
+`9999-12-31` is Friday).
 
 `src/civil/Time.zig`:
 
@@ -509,7 +519,9 @@ Coverage:
 - Civil: every month length and leap rule, weekday over a range of epoch days,
   ISO week dates incl. 53-week years and year boundaries, day arithmetic
   across negative epoch, exhaustive epoch-day round-trip over
-  `Date.min..Date.max`.
+  `Date.min..Date.max`, Joffe-vs-Hinnant equivalence over every day for 800
+  years plus random and extreme dates across the range, and extreme fixture
+  rows in `src/fixtures/civil_extremes.tsv`.
 - Timestamp: min/max, normalization of mixed signs, `from*`/`toNanoseconds`
   boundaries, `toDateTime`/`fromDateTime` at civil and offset limits.
 - TZif: v1, v2 fat, v2 slim, v3 (Asia/Jerusalem footer hour 26), jiff's 13

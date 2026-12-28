@@ -135,11 +135,19 @@ pub fn eql(self: Timestamp, other: Timestamp) bool {
 
 fn datetimeFromEpochParts(epoch_day: i32, second_of_day: u32, nanos: u32) DateTime {
     const date = Date.fromUnixEpochDay(epoch_day) catch unreachable;
-    const hour: u8 = @intCast(second_of_day / 3600);
-    const minute: u8 = @intCast((second_of_day % 3600) / 60);
-    const second: u8 = @intCast(second_of_day % 60);
-    const time = Time.init(hour, minute, second, nanos) catch unreachable;
-    return .fromParts(date, time);
+    return .fromParts(date, timeFromSecondOfDay(second_of_day, nanos));
+}
+
+/// Ben Joffe's parallel fixed-point time-of-day algorithm:
+/// https://www.benjoffe.com/fast-time-of-day#new2
+fn timeFromSecondOfDay(second_of_day: u32, nanos: u32) Time {
+    const hprd: u64 = @as(u64, second_of_day) * 1_193_047;
+    const mlow: u32 = @truncate(@as(u64, second_of_day) * 71_582_789);
+    const hlow: u32 = @truncate(hprd);
+    const hour: u8 = @intCast(hprd >> 32);
+    const minute: u8 = @intCast((@as(u64, hlow) * 60) >> 32);
+    const second: u8 = @intCast((@as(u64, mlow) * 60) >> 32);
+    return Time.init(hour, minute, second, nanos) catch unreachable;
 }
 
 /// Add an exact duration, returning `error.OutOfRange` outside the range.
@@ -230,6 +238,16 @@ test "subsecond conversions" {
         error.OutOfRange,
         Timestamp.fromNanoseconds(@as(i128, Timestamp.max.seconds) * 1_000_000_000 + 1_000_000_000),
     );
+}
+
+test "time of day matches division across a full day" {
+    var second: u32 = 0;
+    while (second < 86_400) : (second += 1) {
+        const time = timeFromSecondOfDay(second, 0);
+        try std.testing.expectEqual(@as(u8, @intCast(second / 3600)), time.hour);
+        try std.testing.expectEqual(@as(u8, @intCast((second % 3600) / 60)), time.minute);
+        try std.testing.expectEqual(@as(u8, @intCast(second % 60)), time.second);
+    }
 }
 
 test "negative instant just before a transition" {

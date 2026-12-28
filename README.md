@@ -60,4 +60,4 @@ Direnv loads the dev shell, and `just ci` runs what CI runs: tests, `bench-smoke
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE). [`THIRD_PARTY.md`](THIRD_PARTY.md) lists jiff, zeit, and the IANA time zone database terms.
+MIT. See [`LICENSE`](LICENSE). [`THIRD_PARTY.md`](THIRD_PARTY.md) lists jiff, zeit, Ben Joffe, and the IANA time zone database terms.

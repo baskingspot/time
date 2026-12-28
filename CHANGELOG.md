@@ -17,3 +17,7 @@ All notable changes to time are recorded here. The format follows
 - `Date`, `DateTime`, and `Timestamp` add span and duration arithmetic, `until`/`since` differences, and `Date.untilSpan`/`sinceSpan` for calendar units.
 - `ZonedDateTime` carries an owned `TimeZone` handle with civil and instant accessors, DST-aware `checkedAddSpan`/`checkedSubSpan`, exact duration arithmetic, `until`/`since` spans, and `TimeZone.toZonedDateTime`.
 - `fmt.rfc9557.parseZonedDateTime` and `printZonedDateTime` parse and print strict RFC 9557 offset plus `[Zone]` text with disambiguation and offset-conflict policies.
+
+### Changed
+
+- Civil date, weekday, leap-year, ISO week date, and timestamp time-of-day conversions use Ben Joffe's algorithms with the same public API and results.

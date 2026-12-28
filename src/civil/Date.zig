@@ -126,32 +126,41 @@ pub fn since(self: Date, other: Date) i32 {
     return self.toUnixEpochDay() - other.toUnixEpochDay();
 }
 
-/// The ISO 8601 week date for this date.
+/// The ISO 8601 week date for this date. Ben Joffe's standalone YMD to ISO
+/// week date algorithm: https://www.benjoffe.com/fast-iso-week-date#standalone
 pub fn toIsoWeekDate(self: Date) IsoWeekDate {
-    const doy: i32 = self.dayOfYear();
-    const weekday_value = self.weekday();
-    const weekday_index: i32 = weekday_value.toMondayZeroOffset();
-    // ISO week 1 contains the year's first Thursday.
-    const thursday: i32 = doy + 3 - weekday_index;
-    const week: i32 = @divTrunc(thursday + 6, 7);
-    if (week >= 1 and week <= 52) {
-        return .{ .year = self.year, .week = @intCast(week), .weekday = weekday_value };
-    }
-    if (week == 0) {
-        // Only Jan 1..3 land in the previous ISO year, and -9999-01-01 is a
-        // Monday, so `year - 1` cannot underflow here.
-        std.debug.assert(self.year > -9999);
-        const prev: i16 = self.year - 1;
-        const prev_week: u8 = if (calendar.isLongIsoWeekYear(prev)) 53 else 52;
-        return .{ .year = prev, .week = prev_week, .weekday = weekday_value };
-    }
-    if (week == 53 and calendar.isLongIsoWeekYear(self.year)) {
-        return .{ .year = self.year, .week = 53, .weekday = weekday_value };
-    }
-    // Only Dec 29..31 land in the next ISO year, and 9999-12-31 is
-    // 9999-W52-5, so `year + 1` cannot overflow here.
-    std.debug.assert(self.year < 9999);
-    return .{ .year = self.year + 1, .week = 1, .weekday = weekday_value };
+    const d_step: u32 = 9363;
+    const w_step: u32 = 1256;
+    const y_step: u32 = 3_419_559;
+    const cy_step: u32 = 46_811;
+    const cw_step: u32 = 898;
+    const p_offset: u32 = 76_776;
+    const pw_offset: u32 = 9_689;
+    const jof: u32 = @intFromBool(self.month <= 2);
+    const yrs: i32 = @as(i32, self.year) - @as(i32, @intCast(jof));
+    const cen: i32 = calendar.floorDiv100(yrs);
+    const coe: u32 = @as(u32, @bitCast(cen)) & 3;
+    const doy: u32 = @as(u32, self.month) * 489 / 16 + self.day;
+    const cwp: u32 = if (jof == 1)
+        p_offset + 276 * d_step
+    else
+        p_offset -% (91 * d_step);
+    const n0: u32 = @as(u32, @bitCast(yrs)) *% y_step -%
+        @as(u32, @bitCast(cen)) *% (y_step * 100);
+    const n1: u32 = n0 +% doy *% d_step +% coe *% cy_step +% cwp;
+    const wc: u32 = n1 / 65536;
+    const wf: u32 = n1 % 65536;
+    const n2: u32 = wc *% w_step -% coe *% cw_step +% pw_offset;
+    const yc: u32 = n2 / 65536;
+    const yf: u32 = n2 % 65536;
+    const iso_year: i16 = @intCast(cen * 100 + @as(i32, @intCast(yc)));
+    const week: u8 = @intCast(yf / w_step + 1);
+    const weekday_offset: u8 = @intCast(wf / d_step);
+    return .{
+        .year = iso_year,
+        .week = week,
+        .weekday = @fromBackingInt(weekday_offset),
+    };
 }
 
 /// Add a span. Years and months clamp the day to the month end; the
@@ -284,6 +293,26 @@ pub fn fromIsoWeekDate(weekdate: IsoWeekDate) Date {
     return weekdate.toDate();
 }
 
+fn isoWeekDateReference(date: Date) IsoWeekDate {
+    const doy: i32 = date.dayOfYear();
+    const weekday_value = date.weekday();
+    const weekday_index: i32 = weekday_value.toMondayZeroOffset();
+    const thursday: i32 = doy + 3 - weekday_index;
+    const week: i32 = @divTrunc(thursday + 6, 7);
+    if (week >= 1 and week <= 52) {
+        return .{ .year = date.year, .week = @intCast(week), .weekday = weekday_value };
+    }
+    if (week == 0) {
+        const prev: i16 = date.year - 1;
+        const prev_week: u8 = if (calendar.isLongIsoWeekYear(prev)) 53 else 52;
+        return .{ .year = prev, .week = prev_week, .weekday = weekday_value };
+    }
+    if (week == 53 and calendar.isLongIsoWeekYear(date.year)) {
+        return .{ .year = date.year, .week = 53, .weekday = weekday_value };
+    }
+    return .{ .year = date.year + 1, .week = 1, .weekday = weekday_value };
+}
+
 test "epoch day bounds" {
     try testing.expectEqual(@as(i32, -4371587), calendar.min_epoch_day);
     try testing.expectEqual(@as(i32, 2932896), calendar.max_epoch_day);
@@ -377,6 +406,45 @@ test "ISO week date round-trip across the full range" {
         const date: Date = try .fromUnixEpochDay(days);
         const iso = date.toIsoWeekDate();
         try testing.expectEqual(date, iso.toDate());
+    }
+}
+
+test "Joffe ISO week conversion matches the day-of-year reference" {
+    const start = calendar.daysFromCivil(1800, 1, 1);
+    const end = calendar.daysFromCivil(2200, 1, 1);
+    var day: i32 = start;
+    while (day < end) : (day += 1) {
+        const date: Date = try .fromUnixEpochDay(day);
+        try testing.expectEqual(isoWeekDateReference(date), date.toIsoWeekDate());
+    }
+
+    const extremes = [_]Date{
+        Date.min,
+        Date.max,
+        try .init(-9999, 12, 31),
+        try .init(-400, 2, 29),
+        try .init(-1, 12, 31),
+        try .init(0, 1, 1),
+        try .init(0, 2, 29),
+        try .init(1, 1, 1),
+        try .init(2024, 12, 31),
+        try .init(9999, 1, 1),
+    };
+    for (extremes) |date| {
+        try testing.expectEqual(isoWeekDateReference(date), date.toIsoWeekDate());
+    }
+
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    var i: u32 = 0;
+    while (i < 20_000) : (i += 1) {
+        const epoch_day = random.intRangeAtMost(
+            i32,
+            calendar.min_epoch_day,
+            calendar.max_epoch_day,
+        );
+        const date: Date = try .fromUnixEpochDay(epoch_day);
+        try testing.expectEqual(isoWeekDateReference(date), date.toIsoWeekDate());
     }
 }
 
