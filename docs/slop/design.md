@@ -691,8 +691,11 @@ policy decides: `reject` returns `error.OffsetConflict` (default),
 zone's offset at that instant, `always_time_zone` ignores the numeric offset
 and resolves civil time through the zone with `disambiguation`, and
 `prefer_offset` uses the offset when it is valid for the zone and otherwise
-falls back to `always_time_zone`. This matches jiff's `OffsetConflict`
-(`crates/jiff/src/tz/offset.rs:1788`). A `[±HH:MM]` annotation builds a
+falls back to `always_time_zone`. Offset matching compares the zone's offset
+rounded to the nearest minute with the parsed minute offset, matching jiff's
+`OffsetConflict::resolve_with`, so printed historical LMT values round-trip
+even though the zone keeps its second-precision offset. This matches jiff's
+`OffsetConflict` (`crates/jiff/src/tz/offset.rs:1788`). A `[±HH:MM]` annotation builds a
 fixed-offset zone with `TimeZone.fixed(db.gpa, offset)`.
 
 Print emits the civil datetime at the zoned value's offset, a numeric offset

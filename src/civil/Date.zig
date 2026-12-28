@@ -3,6 +3,9 @@
 const std = @import("std");
 const testing = std.testing;
 
+const SignedDuration = @import("../SignedDuration.zig");
+const Span = @import("../Span.zig");
+const Unit = @import("../unit.zig").Unit;
 const calendar = @import("calendar.zig");
 const IsoWeekDate = @import("IsoWeekDate.zig");
 const Weekday = @import("weekday.zig").Weekday;
@@ -149,6 +152,131 @@ pub fn toIsoWeekDate(self: Date) IsoWeekDate {
     // 9999-W52-5, so `year + 1` cannot overflow here.
     std.debug.assert(self.year < 9999);
     return .{ .year = self.year + 1, .week = 1, .weekday = weekday_value };
+}
+
+/// Add a span. Years and months clamp the day to the month end; the
+/// time-only portion is truncated to whole civil days.
+pub fn checkedAdd(self: Date, span: Span) error{ OutOfRange, InvalidSpan }!Date {
+    try span.validate();
+    if (span.isZero()) return self;
+    const months_i128: i128 = @as(i128, span.years) * 12 + span.months;
+    const total_month: i128 = @as(i128, self.year) * 12 + (self.month - 1) + months_i128;
+    const year_i128 = @divFloor(total_month, 12);
+    if (year_i128 < -9999 or year_i128 > 9999) return error.OutOfRange;
+    const year: i16 = @intCast(year_i128);
+    const month: u8 = @intCast(@mod(total_month, 12) + 1);
+    const day: u8 = @min(self.day, calendar.daysInMonth(year, month));
+    const date: Date = .{ .year = year, .month = month, .day = day };
+
+    const time_ns: i128 = @as(i128, span.hours) * 3600 * 1_000_000_000 +
+        @as(i128, span.minutes) * 60 * 1_000_000_000 +
+        @as(i128, span.seconds) * 1_000_000_000 +
+        @as(i128, span.milliseconds) * 1_000_000 +
+        @as(i128, span.microseconds) * 1_000 +
+        span.nanoseconds;
+    const secs = @divTrunc(time_ns, 1_000_000_000);
+    const time_days = @divTrunc(secs, 86_400);
+    const day_offset: i128 = @as(i128, span.weeks) * 7 + span.days + time_days;
+    const total_day: i128 = @as(i128, date.toUnixEpochDay()) + day_offset;
+    if (total_day < calendar.min_epoch_day or total_day > calendar.max_epoch_day) {
+        return error.OutOfRange;
+    }
+    return fromUnixEpochDay(@intCast(total_day)) catch return error.OutOfRange;
+}
+
+pub fn checkedSub(self: Date, span: Span) error{ OutOfRange, InvalidSpan }!Date {
+    const negated = try span.checkedNeg();
+    return self.checkedAdd(negated);
+}
+
+/// Add an exact duration, using only its whole days.
+pub fn checkedAddDuration(self: Date, duration: SignedDuration) error{OutOfRange}!Date {
+    const days = @divTrunc(duration.asSeconds(), 86_400);
+    const total: i128 = @as(i128, self.toUnixEpochDay()) + days;
+    if (total < calendar.min_epoch_day or total > calendar.max_epoch_day) {
+        return error.OutOfRange;
+    }
+    return fromUnixEpochDay(@intCast(total)) catch return error.OutOfRange;
+}
+
+pub fn checkedSubDuration(self: Date, duration: SignedDuration) error{OutOfRange}!Date {
+    const negated = duration.checkedNeg() catch return error.OutOfRange;
+    return self.checkedAddDuration(negated);
+}
+
+/// Difference from this date to `other`, using units up to `largest`.
+pub fn untilSpan(self: Date, other: Date, largest: Unit) error{ InvalidUnit, OutOfRange }!Span {
+    if (@backingInt(largest) < @backingInt(Unit.day)) return error.InvalidUnit;
+    if (self.year == other.year and self.month == other.month and self.day == other.day) return .{};
+    if (largest == .day or largest == .week) {
+        var days: i32 = other.toUnixEpochDay() - self.toUnixEpochDay();
+        var weeks: i32 = 0;
+        if (largest == .week) {
+            weeks = @divTrunc(days, 7);
+            days = @rem(days, 7);
+        }
+        return .{ .weeks = weeks, .days = days };
+    }
+    return dateUntilMonths(self, other, largest);
+}
+
+/// Difference from `other` to this date, using units up to `largest`.
+pub fn sinceSpan(self: Date, other: Date, largest: Unit) error{ InvalidUnit, OutOfRange }!Span {
+    return other.untilSpan(self, largest);
+}
+
+fn dateUntilMonths(d1: Date, d2: Date, largest: Unit) Span {
+    var year2: i32 = d2.year;
+    var month2: i32 = d2.month;
+    const year1: i32 = d1.year;
+    const month1: i32 = d1.month;
+    var years: i32 = year2 - year1;
+    var months: i32 = month2 - month1;
+    var days: i32 = @as(i32, d2.day) - @as(i32, d1.day);
+    if (years != 0 or months != 0) {
+        const sign: i32 = if (years != 0) signOfInt(years) else signOfInt(months);
+        var days_in_month2: i32 = d2.daysInMonth();
+        var day_correct: i32 = 0;
+        if (days != 0 and signOfInt(days) != sign) {
+            const ym = addMonthsYm(year2, month2, -sign);
+            year2 = ym.year;
+            month2 = ym.month;
+            years = year2 - year1;
+            months = month2 - month1;
+            const original = days_in_month2;
+            days_in_month2 = calendar.daysInMonth(@intCast(year2), @intCast(month2));
+            day_correct = if (sign < 0) -original else days_in_month2;
+        }
+        const day0_trunc = @min(@as(i32, d1.day), days_in_month2);
+        days = @as(i32, d2.day) - day0_trunc + day_correct;
+        if (years != 0) {
+            months = month2 - month1;
+            if (months != 0 and signOfInt(months) != sign) {
+                year2 -= sign;
+                years = year2 - year1;
+                months = month2 - month1 + sign * 12;
+            }
+        }
+    }
+    if (largest == .month and years != 0) {
+        months += years * 12;
+        years = 0;
+    }
+    return .{ .years = years, .months = months, .days = days };
+}
+
+fn addMonthsYm(year: i32, month: i32, delta: i32) struct { year: i32, month: i32 } {
+    const total = @as(i64, year) * 12 + (month - 1) + delta;
+    return .{
+        .year = @intCast(@divFloor(total, 12)),
+        .month = @intCast(@mod(total, 12) + 1),
+    };
+}
+
+fn signOfInt(value: i32) i32 {
+    if (value > 0) return 1;
+    if (value < 0) return -1;
+    return 0;
 }
 
 /// The Gregorian date for an ISO week date.

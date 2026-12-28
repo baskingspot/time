@@ -10,6 +10,7 @@ const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
 const Time = @import("civil/Time.zig");
 const Offset = @import("Offset.zig");
+const SignedDuration = @import("SignedDuration.zig");
 
 const Timestamp = @This();
 
@@ -139,6 +140,28 @@ fn datetimeFromEpochParts(epoch_day: i32, second_of_day: u32, nanos: u32) DateTi
     const second: u8 = @intCast(second_of_day % 60);
     const time = Time.init(hour, minute, second, nanos) catch unreachable;
     return .fromParts(date, time);
+}
+
+/// Add an exact duration, returning `error.OutOfRange` outside the range.
+pub fn checkedAddDuration(self: Timestamp, duration: SignedDuration) error{OutOfRange}!Timestamp {
+    const total = self.toNanoseconds() + duration.asNanoseconds();
+    return fromNanoseconds(total) catch return error.OutOfRange;
+}
+
+pub fn checkedSubDuration(self: Timestamp, duration: SignedDuration) error{OutOfRange}!Timestamp {
+    const total = self.toNanoseconds() - duration.asNanoseconds();
+    return fromNanoseconds(total) catch return error.OutOfRange;
+}
+
+/// Elapsed time from this instant to `other`. Negative when `other` is earlier.
+pub fn until(self: Timestamp, other: Timestamp) SignedDuration {
+    const diff = other.toNanoseconds() - self.toNanoseconds();
+    return SignedDuration.fromNanosecondsI128(diff) catch unreachable;
+}
+
+/// Elapsed time from `other` to this instant. Negative when `other` is later.
+pub fn since(self: Timestamp, other: Timestamp) SignedDuration {
+    return other.until(self);
 }
 
 test "init normalizes a negative nanosecond part" {

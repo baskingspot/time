@@ -3,8 +3,12 @@
 pub const civil = @import("civil.zig");
 pub const fmt = @import("fmt.zig");
 pub const Offset = @import("Offset.zig");
+pub const RoundMode = @import("round_mode.zig").RoundMode;
+pub const SignedDuration = @import("SignedDuration.zig");
+pub const Span = @import("Span.zig");
 pub const Timestamp = @import("Timestamp.zig");
 pub const tz = @import("tz.zig");
+pub const Unit = @import("unit.zig").Unit;
 
 test {
     _ = @import("civil/calendar.zig");
@@ -14,6 +18,10 @@ test {
     _ = @import("civil/IsoWeekDate.zig");
     _ = @import("civil/DateTime.zig");
     _ = @import("civil_conformance_test.zig");
+    _ = @import("unit.zig");
+    _ = @import("round_mode.zig");
+    _ = @import("SignedDuration.zig");
+    _ = @import("Span.zig");
     _ = @import("Offset.zig");
     _ = @import("Timestamp.zig");
     _ = @import("tz/ambiguous.zig");
