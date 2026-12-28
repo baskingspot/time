@@ -8,9 +8,11 @@
 
 const std = @import("std");
 const debug = std.debug;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const std_time = std.time;
 
 const Date = @import("../civil/Date.zig");
 const DateTime = @import("../civil/DateTime.zig");
@@ -46,7 +48,6 @@ const Footer = struct {
     end: usize,
 };
 
-const max_offset_seconds: i32 = 93_599;
 const domain_min: i64 = Timestamp.min.seconds;
 const domain_max: i64 = Timestamp.max.seconds;
 
@@ -172,10 +173,10 @@ fn validateBlock(bytes: []const u8, header: Header, time_size: u8) !Block {
     while (i < header.typecnt) : (i += 1) {
         const record = local_types[i * 6 ..][0..6];
         const utoff = readI32(record, 0);
-        if (utoff < -max_offset_seconds or utoff > max_offset_seconds) {
+        _ = Offset.init(utoff) catch {
             @branchHint(.cold);
             return error.InvalidTzif;
-        }
+        };
         const dst = record[4];
         if (dst != 0 and dst != 1) {
             @branchHint(.cold);
@@ -290,8 +291,11 @@ fn build(
 ) !*ZoneInfo {
     const info = try ZoneInfo.create(gpa);
     errdefer info.release(gpa);
+    var arena: ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const work = arena.allocator();
     info.version = header.version;
-    if (name) |nm| info.name_buf = try gpa.dupe(u8, nm);
+    if (name) |nm| info.name_buf = try work.dupe(u8, nm);
 
     var kept: usize = 0;
     var i: usize = 0;
@@ -300,13 +304,13 @@ fn build(
         if (t > domain_min and t <= domain_max) kept += 1;
     }
     const n = kept + 1;
-    info.transitions = try gpa.alloc(i64, n);
-    info.transition_types = try gpa.alloc(u8, n);
-    info.starts = try gpa.alloc(DateTime, n);
-    info.ends = try gpa.alloc(DateTime, n);
-    info.kinds = try gpa.alloc(ZoneInfo.TransitionKind, n);
-    info.local_types = try gpa.alloc(ZoneInfo.LocalTimeType, header.typecnt);
-    info.designations = try gpa.alloc(u8, header.charcnt);
+    info.transitions = try work.alloc(i64, n);
+    info.transition_types = try work.alloc(u8, n);
+    info.starts = try work.alloc(DateTime, n);
+    info.ends = try work.alloc(DateTime, n);
+    info.kinds = try work.alloc(ZoneInfo.TransitionKind, n);
+    info.local_types = try work.alloc(ZoneInfo.LocalTimeType, header.typecnt);
+    info.designations = try work.alloc(u8, header.charcnt);
     @memcpy(info.designations, block.designations);
 
     i = 0;
@@ -368,7 +372,7 @@ fn build(
             info.starts[i] = civilFromSeconds(t + after);
             info.ends[i] = civilFromSeconds(t + before);
         }
-        if (!datetimeLess(info.starts[i - 1], info.starts[i])) {
+        if (info.starts[i - 1].order(info.starts[i]) != .lt) {
             @branchHint(.cold);
             return error.InvalidTzif;
         }
@@ -377,6 +381,7 @@ fn build(
     if (posix_eff) |*posix| {
         try verifyFooterConsistency(info, header, block, time_size, posix);
     }
+    info.arena = arena.state;
     return info;
 }
 
@@ -437,26 +442,10 @@ fn readI64(bytes: []const u8, at: usize) i64 {
 }
 
 fn civilFromSeconds(secs: i64) DateTime {
-    const epoch_day = @divFloor(secs, 86_400);
-    const second_of_day: u32 = @intCast(@mod(secs, 86_400));
+    const epoch_day = @divFloor(secs, std_time.s_per_day);
+    const second_of_day: u32 = @intCast(@mod(secs, std_time.s_per_day));
     const date = Date.fromUnixEpochDay(@intCast(epoch_day)) catch unreachable;
-    const time = Time.init(
-        @intCast(second_of_day / 3600),
-        @intCast((second_of_day % 3600) / 60),
-        @intCast(second_of_day % 60),
-        0,
-    ) catch unreachable;
-    return .fromParts(date, time);
-}
-
-fn datetimeLess(a: DateTime, b: DateTime) bool {
-    if (a.date.year != b.date.year) return a.date.year < b.date.year;
-    if (a.date.month != b.date.month) return a.date.month < b.date.month;
-    if (a.date.day != b.date.day) return a.date.day < b.date.day;
-    if (a.time.hour != b.time.hour) return a.time.hour < b.time.hour;
-    if (a.time.minute != b.time.minute) return a.time.minute < b.time.minute;
-    if (a.time.second != b.time.second) return a.time.second < b.time.second;
-    return a.time.nanosecond < b.time.nanosecond;
+    return .fromParts(date, Time.fromSecondOfDay(second_of_day, 0));
 }
 
 const testing = std.testing;

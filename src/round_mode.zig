@@ -23,7 +23,7 @@ pub const RoundMode = enum {
         const remainder = @rem(quantity, increment);
         if (remainder == 0) return quantity;
         const sign: i128 = if (remainder < 0) -1 else 1;
-        const magnitude = if (remainder < 0) -remainder else remainder;
+        const magnitude: i128 = @intCast(@abs(remainder));
         const doubled = magnitude * 2;
         const tie = doubled == increment;
         const nearer_away = doubled > increment;

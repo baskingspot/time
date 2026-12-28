@@ -1,12 +1,13 @@
 //! A civil date and time in the proleptic Gregorian calendar.
 
 const std = @import("std");
+const math = std.math;
 const testing = std.testing;
+const std_time = std.time;
 
 const SignedDuration = @import("../SignedDuration.zig");
 const Span = @import("../Span.zig");
 const Unit = @import("../unit.zig").Unit;
-const calendar = @import("calendar.zig");
 const Date = @import("Date.zig");
 const Time = @import("Time.zig");
 const Weekday = @import("weekday.zig").Weekday;
@@ -38,6 +39,24 @@ pub fn init(
 /// Build a datetime from already validated parts.
 pub fn fromParts(date: Date, time: Time) DateTime {
     return .{ .date = date, .time = time };
+}
+
+/// Compares two civil datetimes chronologically.
+pub fn order(self: DateTime, other: DateTime) math.Order {
+    const by_date = self.date.order(other.date);
+    if (by_date != .eq) return by_date;
+    return self.time.order(other.time);
+}
+
+/// Returns true when two civil datetimes are equal.
+pub fn eql(self: DateTime, other: DateTime) bool {
+    return self.date.eql(other.date) and self.time.eql(other.time);
+}
+
+/// Civil nanoseconds since the Unix epoch (1970-01-01T00:00:00).
+pub fn toUnixEpochNanoseconds(self: DateTime) i128 {
+    return @as(i128, self.date.toUnixEpochDay()) * std_time.ns_per_day +
+        self.time.toNanosecondOfDay();
 }
 
 /// The weekday of this date.
@@ -76,12 +95,12 @@ pub fn checkedAdd(self: DateTime, span: Span) !DateTime {
         const date = try self.date.checkedAdd(calendar_part);
         return .{ .date = date, .time = self.time };
     }
-    const sum = timeNsOfDay(self.time) + timeNsOfSpan(time_part);
-    const leftover_days = @divFloor(sum, ns_per_day);
-    const time = timeFromTod(@mod(sum, ns_per_day));
+    const sum: i128 = @as(i128, self.time.toNanosecondOfDay()) + time_part.timeNanoseconds();
+    const leftover_days = @divFloor(sum, std_time.ns_per_day);
+    const time = timeFromTod(@mod(sum, std_time.ns_per_day));
     var date = self.date;
     if (!calendar_part.isZero()) date = try date.checkedAdd(calendar_part);
-    date = try addDaysI128(date, leftover_days);
+    date = try date.addDaysI128(leftover_days);
     return .{ .date = date, .time = time };
 }
 
@@ -91,10 +110,10 @@ pub fn checkedSub(self: DateTime, span: Span) !DateTime {
 }
 
 pub fn checkedAddDuration(self: DateTime, duration: SignedDuration) !DateTime {
-    const sum = timeNsOfDay(self.time) + duration.asNanoseconds();
-    const leftover_days = @divFloor(sum, ns_per_day);
-    const time = timeFromTod(@mod(sum, ns_per_day));
-    const date = try addDaysI128(self.date, leftover_days);
+    const sum: i128 = @as(i128, self.time.toNanosecondOfDay()) + duration.asNanoseconds();
+    const leftover_days = @divFloor(sum, std_time.ns_per_day);
+    const time = timeFromTod(@mod(sum, std_time.ns_per_day));
+    const date = try self.date.addDaysI128(leftover_days);
     return .{ .date = date, .time = time };
 }
 
@@ -105,22 +124,23 @@ pub fn checkedSubDuration(self: DateTime, duration: SignedDuration) !DateTime {
 
 /// Difference from this datetime to `other`, balanced from `largest` down.
 pub fn until(self: DateTime, other: DateTime, largest: Unit) !Span {
-    const self_ns = civilNs(self);
-    const other_ns = civilNs(other);
-    const sign = signOf128(other_ns - self_ns);
+    const self_ns = self.toUnixEpochNanoseconds();
+    const other_ns = other.toUnixEpochNanoseconds();
+    const sign: i8 = math.sign(other_ns - self_ns);
     if (sign == 0) return .{};
     if (@backingInt(largest) <= @backingInt(Unit.day)) {
         return Span.fromInvariantNs(largest, other_ns - self_ns);
     }
-    var tdiff = timeNsOfDay(other.time) - timeNsOfDay(self.time);
+    var tdiff: i128 = @as(i128, other.time.toNanosecondOfDay()) -
+        @as(i128, self.time.toNanosecondOfDay());
     var date2 = other.date;
-    if (tdiff != 0 and signOf128(tdiff) != sign) {
+    if (tdiff != 0 and math.sign(tdiff) != sign) {
         if (sign > 0) {
             date2 = try date2.yesterday();
-            tdiff += ns_per_day;
+            tdiff += std_time.ns_per_day;
         } else {
             date2 = try date2.tomorrow();
-            tdiff -= ns_per_day;
+            tdiff -= std_time.ns_per_day;
         }
     }
     const date_span = try self.date.untilSpan(date2, largest);
@@ -136,52 +156,10 @@ pub fn since(self: DateTime, other: DateTime, largest: Unit) !Span {
     return other.until(self, largest);
 }
 
-const ns_per_second: i128 = 1_000_000_000;
-const ns_per_day: i128 = 86_400 * ns_per_second;
-
-fn timeNsOfDay(time: Time) i128 {
-    const secs: i128 = @as(i128, time.hour) * 3600 + @as(i128, time.minute) * 60 + time.second;
-    return secs * ns_per_second + time.nanosecond;
-}
-
-fn timeNsOfSpan(span: Span) i128 {
-    return @as(i128, span.hours) * 3600 * ns_per_second +
-        @as(i128, span.minutes) * 60 * ns_per_second +
-        @as(i128, span.seconds) * ns_per_second +
-        @as(i128, span.milliseconds) * 1_000_000 +
-        @as(i128, span.microseconds) * 1_000 +
-        span.nanoseconds;
-}
-
 fn timeFromTod(tod: i128) Time {
-    const secs: i128 = @divFloor(tod, ns_per_second);
-    const nanos: u32 = @intCast(@mod(tod, ns_per_second));
-    return .{
-        .hour = @intCast(@divFloor(secs, 3600)),
-        .minute = @intCast(@divFloor(@mod(secs, 3600), 60)),
-        .second = @intCast(@mod(secs, 60)),
-        .nanosecond = nanos,
-    };
-}
-
-fn civilNs(dt: DateTime) i128 {
-    return @as(i128, dt.date.toUnixEpochDay()) * ns_per_day + timeNsOfDay(dt.time);
-}
-
-fn signOf128(value: i128) i8 {
-    if (value > 0) return 1;
-    if (value < 0) return -1;
-    return 0;
-}
-
-fn addDaysI128(date: Date, days: i128) !Date {
-    const total = @as(i128, date.toUnixEpochDay()) + days;
-    if (total < @as(i128, calendar.min_epoch_day) or
-        total > @as(i128, calendar.max_epoch_day))
-    {
-        return error.OutOfRange;
-    }
-    return Date.fromUnixEpochDay(@intCast(total));
+    const secs: u32 = @intCast(@divFloor(tod, std_time.ns_per_s));
+    const nanos: u32 = @intCast(@mod(tod, std_time.ns_per_s));
+    return .fromSecondOfDay(secs, nanos);
 }
 
 test "init validates date and time" {

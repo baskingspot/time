@@ -1,8 +1,11 @@
 //! A reference-counted time zone handle.
 
 const std = @import("std");
+const ArenaAllocator = std.heap.ArenaAllocator;
+const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const sort = std.sort;
 
 const DateTime = @import("../civil/DateTime.zig");
 const Offset = @import("../Offset.zig");
@@ -51,16 +54,19 @@ pub fn fromPosix(gpa: Allocator, rule: []const u8) !TimeZone {
     const parsed: Posix = try .parse(rule);
     const info = try ZoneInfo.create(gpa);
     errdefer info.release(gpa);
+    var arena: ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const work = arena.allocator();
     info.posix = parsed;
     info.version = 0;
-    info.transitions = try gpa.alloc(i64, 1);
-    info.transition_types = try gpa.alloc(u8, 1);
-    info.starts = try gpa.alloc(DateTime, 1);
-    info.ends = try gpa.alloc(DateTime, 1);
-    info.kinds = try gpa.alloc(ZoneInfo.TransitionKind, 1);
-    info.local_types = try gpa.alloc(ZoneInfo.LocalTimeType, 1);
+    info.transitions = try work.alloc(i64, 1);
+    info.transition_types = try work.alloc(u8, 1);
+    info.starts = try work.alloc(DateTime, 1);
+    info.ends = try work.alloc(DateTime, 1);
+    info.kinds = try work.alloc(ZoneInfo.TransitionKind, 1);
+    info.local_types = try work.alloc(ZoneInfo.LocalTimeType, 1);
     const abbrev = parsed.stdAbbreviation();
-    info.designations = try gpa.alloc(u8, abbrev.len);
+    info.designations = try work.alloc(u8, abbrev.len);
     @memcpy(info.designations, abbrev);
     info.local_types[0] = .{
         .offset = parsed.std_offset,
@@ -73,6 +79,7 @@ pub fn fromPosix(gpa: Allocator, rule: []const u8) !TimeZone {
     info.starts[0] = DateTime.min;
     info.ends[0] = DateTime.min;
     info.kinds[0] = .unambiguous;
+    info.arena = arena.state;
     return .{ .kind = .{ .zone = info } };
 }
 
@@ -210,7 +217,7 @@ fn zoneAmbiguous(info: *const ZoneInfo, dt: DateTime) AmbiguousTimestamp {
     switch (info.kinds[index]) {
         .unambiguous => {},
         .gap, .fold => {
-            if (datetimeLess(dt, info.ends[index])) {
+            if (dt.order(info.ends[index]) == .lt) {
                 const prev_offset = info.localTimeType(index - 1).offset;
                 const ambiguous: AmbiguousOffset = if (info.kinds[index] == .gap)
                     .{ .gap = .{ .before = prev_offset, .after = this_offset } }
@@ -229,41 +236,15 @@ fn zoneAmbiguous(info: *const ZoneInfo, dt: DateTime) AmbiguousTimestamp {
 }
 
 fn findTransition(info: *const ZoneInfo, seconds: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = info.transitions.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (info.transitions[mid] <= seconds) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo - 1;
+    return sort.upperBound(i64, info.transitions, seconds, orderI64) - 1;
+}
+
+fn orderI64(a: i64, b: i64) math.Order {
+    return math.order(a, b);
 }
 
 fn findCivilStart(info: *const ZoneInfo, dt: DateTime) usize {
-    var lo: usize = 0;
-    var hi: usize = info.starts.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (!datetimeLess(dt, info.starts[mid])) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo - 1;
-}
-
-fn datetimeLess(a: DateTime, b: DateTime) bool {
-    if (a.date.year != b.date.year) return a.date.year < b.date.year;
-    if (a.date.month != b.date.month) return a.date.month < b.date.month;
-    if (a.date.day != b.date.day) return a.date.day < b.date.day;
-    if (a.time.hour != b.time.hour) return a.time.hour < b.time.hour;
-    if (a.time.minute != b.time.minute) return a.time.minute < b.time.minute;
-    if (a.time.second != b.time.second) return a.time.second < b.time.second;
-    return a.time.nanosecond < b.time.nanosecond;
+    return sort.upperBound(DateTime, info.starts, dt, DateTime.order) - 1;
 }
 
 const testing = std.testing;

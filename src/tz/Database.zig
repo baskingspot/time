@@ -52,7 +52,6 @@ pub fn init(gpa: Allocator, io: Io, options: Options) !Database {
 pub fn deinit(self: *Database, gpa: Allocator) void {
     var it = self.cache.iterator();
     while (it.next()) |entry| {
-        gpa.free(entry.key_ptr.*);
         entry.value_ptr.deinit(gpa);
     }
     self.cache.deinit(gpa);
@@ -79,9 +78,8 @@ pub fn get(self: *Database, gpa: Allocator, io: Io, name: []const u8) !TimeZone 
     const info = try Tzif.parse(gpa, bytes, name);
     const tz: TimeZone = .adoptZone(info);
     errdefer tz.deinit(gpa);
-    const key = try gpa.dupe(u8, name);
-    errdefer gpa.free(key);
-    try self.cache.put(gpa, key, tz);
+    // The map key borrows the zone's owned name.
+    try self.cache.put(gpa, tz.name().?, tz);
     return tz.clone();
 }
 

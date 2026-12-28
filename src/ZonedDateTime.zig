@@ -218,7 +218,7 @@ pub fn until(
         const duration = self.timestamp.until(other.timestamp);
         return spanFromDuration(duration, largest);
     }
-    const sign = compareTimestamp(other.timestamp, self.timestamp);
+    const sign = orderSign(other.timestamp.order(self.timestamp));
     if (sign == 0) return .zero;
     if (!self.zone.equivalent(other.zone)) {
         @branchHint(.cold);
@@ -226,16 +226,16 @@ pub fn until(
     }
     const dt1 = self.datetime;
     var end_date = other.datetime.date;
-    if (compareDate(end_date, dt1.date) != sign) {
+    if (orderSign(end_date.order(dt1.date)) != sign) {
         return spanFromDuration(self.timestamp.until(other.timestamp), .hour);
     }
     var mid = try self.intermediateAt(end_date);
-    const shifted = compareDateTime(mid.datetime, DateTime.fromParts(end_date, dt1.time)) != 0;
-    const gap_masks = shifted and compareTime(other.datetime.time, dt1.time) == -sign;
+    const shifted = !mid.datetime.eql(DateTime.fromParts(end_date, dt1.time));
+    const gap_masks = shifted and orderSign(other.datetime.time.order(dt1.time)) == -sign;
     var correction: usize = 0;
     while (correction < 4) : (correction += 1) {
         const borrow_for_gap = correction == 0 and gap_masks;
-        const against = compareTimestamp(other.timestamp, mid.timestamp);
+        const against = orderSign(other.timestamp.order(mid.timestamp));
         if (!borrow_for_gap and against != -sign) break;
         const delta: i32 = -@as(i32, sign);
         end_date = try end_date.checkedAddDays(delta);
@@ -276,10 +276,7 @@ fn intermediateAt(
     self: ZonedDateTime,
     target_date: Date,
 ) !Intermediate {
-    const current = self.datetime.date;
-    if (target_date.year == current.year and target_date.month == current.month and
-        target_date.day == current.day)
-    {
+    if (target_date.eql(self.datetime.date)) {
         return .{ .timestamp = self.timestamp, .datetime = self.datetime };
     }
     const dt: DateTime = .fromParts(target_date, self.datetime.time);
@@ -303,33 +300,12 @@ fn spanFromDuration(duration: SignedDuration, largest: Unit) !Span {
     };
 }
 
-fn compareTimestamp(a: Timestamp, b: Timestamp) i8 {
-    return switch (a.order(b)) {
+fn orderSign(ord: math.Order) i8 {
+    return switch (ord) {
         .lt => -1,
         .eq => 0,
         .gt => 1,
     };
-}
-
-fn compareDate(a: Date, b: Date) i8 {
-    if (a.year != b.year) return if (a.year < b.year) -1 else 1;
-    if (a.month != b.month) return if (a.month < b.month) -1 else 1;
-    if (a.day != b.day) return if (a.day < b.day) -1 else 1;
-    return 0;
-}
-
-fn compareTime(a: Time, b: Time) i8 {
-    if (a.hour != b.hour) return if (a.hour < b.hour) -1 else 1;
-    if (a.minute != b.minute) return if (a.minute < b.minute) -1 else 1;
-    if (a.second != b.second) return if (a.second < b.second) -1 else 1;
-    if (a.nanosecond != b.nanosecond) return if (a.nanosecond < b.nanosecond) -1 else 1;
-    return 0;
-}
-
-fn compareDateTime(a: DateTime, b: DateTime) i8 {
-    const by_date = compareDate(a.date, b.date);
-    if (by_date != 0) return by_date;
-    return compareTime(a.time, b.time);
 }
 
 /// Returns the last instant of this civil date in this zone.

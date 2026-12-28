@@ -25,13 +25,13 @@ pub const Unit = enum(u8) {
     pub fn toNanoseconds(self: Unit) ?i128 {
         return switch (self) {
             .nanosecond => 1,
-            .microsecond => 1_000,
-            .millisecond => 1_000_000,
-            .second => 1_000_000_000,
-            .minute => 60 * time.ns_per_s,
-            .hour => 3600 * time.ns_per_s,
-            .day => 86_400 * time.ns_per_s,
-            .week => 7 * 86_400 * time.ns_per_s,
+            .microsecond => time.ns_per_us,
+            .millisecond => time.ns_per_ms,
+            .second => time.ns_per_s,
+            .minute => time.ns_per_min,
+            .hour => time.ns_per_hour,
+            .day => time.ns_per_day,
+            .week => time.ns_per_week,
             .month, .year => null,
         };
     }

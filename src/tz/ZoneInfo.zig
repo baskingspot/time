@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const atomic = std.atomic;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -11,6 +12,7 @@ const Posix = @import("Posix.zig");
 
 const ZoneInfo = @This();
 
+arena: ArenaAllocator.State = .init,
 refs: atomic.Value(u32),
 name_buf: ?[]u8,
 version: u8,
@@ -41,6 +43,7 @@ pub const LocalTimeType = struct {
 pub fn create(gpa: Allocator) !*ZoneInfo {
     const info = try gpa.create(ZoneInfo);
     info.* = .{
+        .arena = .init,
         .refs = .init(1),
         .name_buf = null,
         .version = 0,
@@ -67,19 +70,13 @@ pub fn release(self: *ZoneInfo, gpa: Allocator) void {
 }
 
 fn destroy(self: *ZoneInfo, gpa: Allocator) void {
-    if (self.name_buf) |buf| gpa.free(buf);
-    gpa.free(self.transitions);
-    gpa.free(self.transition_types);
-    gpa.free(self.starts);
-    gpa.free(self.ends);
-    gpa.free(self.kinds);
-    gpa.free(self.local_types);
-    gpa.free(self.designations);
+    var arena = self.arena.promote(gpa);
+    arena.deinit();
     gpa.destroy(self);
 }
 
 pub fn name(self: *const ZoneInfo) ?[]const u8 {
-    return if (self.name_buf) |buf| buf else null;
+    return self.name_buf;
 }
 
 pub fn abbreviation(self: *const ZoneInfo, typ: LocalTimeType) []const u8 {

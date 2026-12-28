@@ -9,6 +9,7 @@ const fmt = std.fmt;
 const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
+const std_time = std.time;
 
 const calendar = @import("../civil/calendar.zig");
 const Date = @import("../civil/Date.zig");
@@ -23,7 +24,6 @@ const Posix = @This();
 /// Longest accepted abbreviation, quoted or not.
 pub const max_abbreviation_len = 32;
 
-const seconds_per_day: i64 = 86_400;
 const civil_min_seconds: i64 = -377_705_116_800;
 const civil_max_seconds: i64 = 253_402_300_799;
 const min_year: i16 = -9999;
@@ -116,7 +116,7 @@ pub fn toOffsetResult(self: *const Posix, ts: Timestamp) OffsetResult {
     const d = self.dst orelse {
         return .{ .offset = self.std_offset, .is_dst = false };
     };
-    const info = self.dstInfoForYear(utcYearOfSeconds(ts.seconds)) orelse {
+    const info = self.dstInfoForYear(utcDateOfSeconds(ts.seconds).year) orelse {
         return .{ .offset = self.std_offset, .is_dst = false };
     };
     if (self.inDstUtc(ts.seconds, info)) {
@@ -139,8 +139,8 @@ pub fn toAmbiguousOffset(self: *const Posix, dt: DateTime) AmbiguousOffset {
         civil_max_seconds,
     );
     const dst_utc = math.clamp(local - d.offset.seconds, civil_min_seconds, civil_max_seconds);
-    const std_year = utcYearOfSeconds(std_utc);
-    const dst_year = utcYearOfSeconds(dst_utc);
+    const std_year = utcDateOfSeconds(std_utc).year;
+    const dst_year = utcDateOfSeconds(dst_utc).year;
     const std_info = self.dstInfoForYear(std_year) orelse {
         return .{ .unambiguous = self.std_offset };
     };
@@ -203,8 +203,8 @@ fn dstInfoForYear(self: *const Posix, year: i16) ?DstInfo {
         .year = year,
         .start = start,
         .end = end,
-        .start_month = utcMonthOfSeconds(start),
-        .end_month = utcMonthOfSeconds(end),
+        .start_month = utcDateOfSeconds(start).month,
+        .end_month = utcDateOfSeconds(end).month,
         .all_year = isAllYear(d, self.std_offset),
         .dst_offset = d.offset,
     };
@@ -250,7 +250,7 @@ fn isAllYear(d: Dst, std_offset: Offset) bool {
     for ([2]bool{ false, true }) |leap| {
         const start = julianSeconds(d.start, leap, std_offset) orelse return false;
         const end = julianSeconds(d.end, leap, d.offset) orelse return false;
-        const year_seconds: i64 = @as(i64, if (leap) 366 else 365) * seconds_per_day;
+        const year_seconds: i64 = @as(i64, if (leap) 366 else 365) * std_time.s_per_day;
         if (end - start < year_seconds) return false;
     }
     return true;
@@ -262,50 +262,45 @@ fn julianSeconds(rule: Rule, leap: bool, offset: Offset) ?i64 {
         .julian_leap => |n| @as(i64, n),
         .weekday_of_month => return null,
     };
-    return day * seconds_per_day + rule.time - offset.seconds;
+    return day * std_time.s_per_day + rule.time - offset.seconds;
 }
 
 fn ruleInstant(self: *const Posix, year: i16, rule: Rule, offset: Offset) i64 {
     _ = self;
     const day_epoch = ruleDayEpochDay(year, rule.day) orelse return yearEndExclusiveSeconds(year);
     const adjust: i64 = @as(i64, rule.time) - offset.seconds;
-    const new_day = @as(i64, day_epoch) + @divFloor(adjust, seconds_per_day);
+    const new_day = @as(i64, day_epoch) + @divFloor(adjust, std_time.s_per_day);
     if (new_day < calendar.min_epoch_day) return civil_min_seconds;
     if (new_day > calendar.max_epoch_day) return civil_max_seconds + 1;
-    return new_day * seconds_per_day + @mod(adjust, seconds_per_day);
+    return new_day * std_time.s_per_day + @mod(adjust, std_time.s_per_day);
 }
 
 fn yearStartSeconds(year: i16) i64 {
     const first = Date.init(year, 1, 1) catch unreachable;
-    return @as(i64, first.toUnixEpochDay()) * seconds_per_day;
+    return @as(i64, first.toUnixEpochDay()) * std_time.s_per_day;
 }
 
 fn yearEndExclusiveSeconds(year: i16) i64 {
     const days: i64 = if (calendar.isLeapYear(year)) 366 else 365;
-    return yearStartSeconds(year) + days * seconds_per_day;
+    return yearStartSeconds(year) + days * std_time.s_per_day;
 }
 
 fn ruleDayEpochDay(year: i16, day: RuleDay) ?i32 {
-    const first = Date.init(year, 1, 1) catch unreachable;
-    const jan1 = first.toUnixEpochDay();
-    const leap = calendar.isLeapYear(year);
-    const offset: i32 = switch (day) {
-        .julian_no_leap => |j| blk: {
+    switch (day) {
+        .julian_no_leap => |j| {
+            const jan1 = calendar.daysFromCivil(year, 1, 1);
+            const leap = calendar.isLeapYear(year);
             const base: i32 = @intCast(j - 1);
-            break :blk base + (if (leap and j >= 60) @as(i32, 1) else 0);
+            return jan1 + base + (if (leap and j >= 60) @as(i32, 1) else 0);
         },
-        .julian_leap => |n| blk: {
-            if (n == 365 and !leap) return null;
-            break :blk @intCast(n);
+        .julian_leap => |n| {
+            if (n == 365 and !calendar.isLeapYear(year)) return null;
+            return calendar.daysFromCivil(year, 1, 1) + @as(i32, @intCast(n));
         },
-        .weekday_of_month => |mwd| blk: {
-            const before = [12]i32{ 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
-            const mut_before = before[mwd.month - 1] + (if (leap and mwd.month > 2) @as(
-                i32,
-                1,
-            ) else 0);
-            const first_epoch = jan1 + mut_before;
-            const first_weekday: i32 = @mod(first_epoch + 4, 7);
+        .weekday_of_month => |mwd| {
+            const first_epoch = calendar.daysFromCivil(year, mwd.month, 1);
+            // POSIX weekdays are Sunday=0..Saturday=6; calendar.weekdayIndex is Monday=0..Sunday=6.
+            const first_weekday: i32 = (calendar.weekdayIndex(first_epoch) + 1) % 7;
             const delta: i32 = @mod(@as(i32, mwd.weekday) - first_weekday + 7, 7);
             var dom: i32 = 1 + delta;
             const dim: i32 = calendar.daysInMonth(year, mwd.month);
@@ -314,31 +309,20 @@ fn ruleDayEpochDay(year: i16, day: RuleDay) ?i32 {
             } else {
                 dom += 7 * @as(i32, mwd.week - 1);
             }
-            break :blk mut_before + dom - 1;
+            return first_epoch + dom - 1;
         },
-    };
-    return jan1 + offset;
+    }
 }
 
-fn utcYearOfSeconds(secs: i64) i16 {
+fn utcDateOfSeconds(secs: i64) Date {
     const clamped = math.clamp(secs, civil_min_seconds, civil_max_seconds);
-    const day: i32 = @intCast(@divFloor(clamped, seconds_per_day));
-    const date = Date.fromUnixEpochDay(day) catch unreachable;
-    return date.year;
-}
-
-fn utcMonthOfSeconds(secs: i64) u8 {
-    const clamped = math.clamp(secs, civil_min_seconds, civil_max_seconds);
-    const day: i32 = @intCast(@divFloor(clamped, seconds_per_day));
-    const date = Date.fromUnixEpochDay(day) catch unreachable;
-    return date.month;
+    const day: i32 = @intCast(@divFloor(clamped, std_time.s_per_day));
+    return Date.fromUnixEpochDay(day) catch unreachable;
 }
 
 fn civilToSeconds(dt: DateTime) i64 {
-    return @as(i64, dt.date.toUnixEpochDay()) * seconds_per_day +
-        @as(i64, dt.time.hour) * 3600 +
-        @as(i64, dt.time.minute) * 60 +
-        @as(i64, dt.time.second);
+    return @as(i64, dt.date.toUnixEpochDay()) * std_time.s_per_day +
+        dt.time.toSecondOfDay();
 }
 
 const Parser = struct {
@@ -430,33 +414,15 @@ const Parser = struct {
     }
 
     fn parseOffset(self: *Parser) !Offset {
-        var sign: i32 = 1;
-        switch (self.peek() orelse return error.InvalidPosixTz) {
-            '-' => {
-                sign = -1;
-                self.bump();
-            },
-            '+' => {
-                self.bump();
-            },
-            else => {},
-        }
-        const hour = try self.parseNumberUpTo(2, 24);
-        var minute: i32 = 0;
-        var second: i32 = 0;
-        if (self.peek() == ':') {
-            self.bump();
-            minute = try self.parseNumberExactly(2, 59);
-            if (self.peek() == ':') {
-                self.bump();
-                second = try self.parseNumberExactly(2, 59);
-            }
-        }
-        const total = sign * (hour * 3600 + minute * 60 + second);
+        const total = try self.parseSignedHms(2, 24);
         return Offset.init(-total) catch return error.InvalidPosixTz;
     }
 
     fn parseRuleTime(self: *Parser) !i32 {
+        return self.parseSignedHms(3, 167);
+    }
+
+    fn parseSignedHms(self: *Parser, max_hour_digits: u8, max_hour: i32) !i32 {
         var sign: i32 = 1;
         switch (self.peek() orelse return error.InvalidPosixTz) {
             '-' => {
@@ -468,7 +434,7 @@ const Parser = struct {
             },
             else => {},
         }
-        const hour = try self.parseNumberUpTo(3, 167);
+        const hour = try self.parseNumberUpTo(max_hour_digits, max_hour);
         var minute: i32 = 0;
         var second: i32 = 0;
         if (self.peek() == ':') {
@@ -479,7 +445,7 @@ const Parser = struct {
                 second = try self.parseNumberExactly(2, 59);
             }
         }
-        return sign * (hour * 3600 + minute * 60 + second);
+        return sign * (hour * std_time.s_per_hour + minute * std_time.s_per_min + second);
     }
 
     fn parseDateTime(self: *Parser) !Rule {

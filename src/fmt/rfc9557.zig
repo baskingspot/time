@@ -21,6 +21,7 @@ const Disambiguation = @import("../tz/ambiguous.zig").Disambiguation;
 const Database = @import("../tz/Database.zig");
 const TimeZone = @import("../tz/TimeZone.zig");
 const ZonedDateTime = @import("../ZonedDateTime.zig");
+const common = @import("common.zig");
 const rfc3339 = @import("rfc3339.zig");
 
 /// How a numeric offset that disagrees with the zone annotation resolves.
@@ -120,7 +121,7 @@ pub fn printZonedDateTime(
     if (nanos > 999_999_999) return error.OutOfRange;
 
     const rounded = roundOffsetToMinutes(zdt.offset.seconds);
-    const magnitude: u32 = @intCast(if (rounded < 0) -rounded else rounded);
+    const magnitude: u32 = @abs(rounded);
     const offset_hours = magnitude / 3600;
     const offset_minutes = (magnitude % 3600) / 60;
     if (offset_hours > 23) return error.OutOfRange;
@@ -133,41 +134,14 @@ pub fn printZonedDateTime(
         '0' + @as(u8, @intCast(offset_minutes % 10)),
     };
 
-    var fraction_len: usize = 0;
-    if (nanos != 0) {
-        fraction_len = 9;
-        var value: u32 = nanos;
-        while (value % 10 == 0) : (value /= 10) fraction_len -= 1;
-    }
+    const fraction_len = common.fractionLen(nanos);
     const fraction_chars: usize = if (fraction_len == 0) 0 else 1 + fraction_len;
     const name = zdt.zone.name();
     const annotation_chars: usize = if (name) |n| 2 + n.len else 8;
     const needed: usize = 19 + fraction_chars + 6 + annotation_chars;
     if (buf.len < needed) return error.NoSpaceLeft;
 
-    writeFour(buf[0..4], @intCast(year));
-    buf[4] = '-';
-    writeTwo(buf[5..7], dt.date.month);
-    buf[7] = '-';
-    writeTwo(buf[8..10], dt.date.day);
-    buf[10] = 'T';
-    writeTwo(buf[11..13], dt.time.hour);
-    buf[13] = ':';
-    writeTwo(buf[14..16], dt.time.minute);
-    buf[16] = ':';
-    writeTwo(buf[17..19], dt.time.second);
-    var index: usize = 19;
-    if (fraction_len > 0) {
-        buf[index] = '.';
-        index += 1;
-        var divisor: u32 = 100_000_000;
-        var digit: usize = 0;
-        while (digit < fraction_len) : (digit += 1) {
-            buf[index] = '0' + @as(u8, @intCast((nanos / divisor) % 10));
-            index += 1;
-            divisor /= 10;
-        }
-    }
+    var index = common.writeDateTime(buf, dt, fraction_len);
     @memcpy(buf[index .. index + 6], &offset_text);
     index += 6;
     buf[index] = '[';
@@ -237,15 +211,8 @@ fn validSuffixTag(content: []const u8) bool {
 
 fn parseZoneAnnotation(content: []const u8) !ZoneAnnotation {
     if (content[0] == '+' or content[0] == '-') {
-        if (content.len != 6) return error.InvalidAnnotation;
-        if (content[3] != ':') return error.InvalidAnnotation;
-        const hour = parseTwoDigits(content[1..3]) orelse return error.InvalidAnnotation;
-        const minute = parseTwoDigits(content[4..6]) orelse return error.InvalidAnnotation;
-        if (hour > 23 or minute > 59) return error.InvalidAnnotation;
-        const magnitude: i32 = @as(i32, @intCast(hour)) * 3600 +
-            @as(i32, @intCast(minute)) * 60;
-        const seconds: i32 = if (content[0] == '-') -magnitude else magnitude;
-        const offset = Offset.init(seconds) catch return error.InvalidAnnotation;
+        const raw = common.parseColonOffsetRaw(content) catch return error.InvalidAnnotation;
+        const offset = raw.toOffset() catch return error.InvalidAnnotation;
         return .{ .offset = offset };
     }
     if (!validZoneName(content)) return error.InvalidAnnotation;
@@ -270,18 +237,12 @@ fn validZoneName(content: []const u8) bool {
     return true;
 }
 
-fn parseTwoDigits(bytes: []const u8) ?u32 {
-    if (bytes.len != 2) return null;
-    if (!ascii.isDigit(bytes[0]) or !ascii.isDigit(bytes[1])) return null;
-    return @as(u32, bytes[0] - '0') * 10 + (bytes[1] - '0');
-}
-
 /// The offset rounded to the nearest minute, as jiff's
 /// `round_to_nearest_minute` does: 30 or more seconds round away from zero,
 /// and the result is clamped to the largest offset.
 fn roundOffsetToMinutes(seconds: i32) i32 {
     const negative = seconds < 0;
-    const magnitude: i64 = if (negative) -@as(i64, seconds) else @as(i64, seconds);
+    const magnitude: i64 = @abs(seconds);
     var minutes: i64 = @divTrunc(magnitude + 30, 60);
     const max_minutes: i64 = 25 * 60 + 59;
     if (minutes > max_minutes) minutes = max_minutes;
@@ -291,18 +252,6 @@ fn roundOffsetToMinutes(seconds: i32) i32 {
 fn offsetMatches(parsed: Offset, actual: Offset) bool {
     if (parsed.seconds == actual.seconds) return true;
     return parsed.seconds == roundOffsetToMinutes(actual.seconds);
-}
-
-fn writeTwo(dest: *[2]u8, value: u8) void {
-    dest[0] = '0' + value / 10;
-    dest[1] = '0' + value % 10;
-}
-
-fn writeFour(dest: *[4]u8, value: u16) void {
-    dest[0] = '0' + @as(u8, @intCast(value / 1000));
-    dest[1] = '0' + @as(u8, @intCast((value / 100) % 10));
-    dest[2] = '0' + @as(u8, @intCast((value / 10) % 10));
-    dest[3] = '0' + @as(u8, @intCast(value % 10));
 }
 
 fn errorFromName(name: []const u8) anyerror {

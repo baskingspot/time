@@ -2,7 +2,9 @@
 
 const std = @import("std");
 const math = std.math;
+const meta = std.meta;
 const testing = std.testing;
+const std_time = std.time;
 
 const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
@@ -44,26 +46,15 @@ nanoseconds: i64 = 0,
 
 pub const zero: Span = .{};
 
-const ns_per_second: i128 = 1_000_000_000;
-const ns_per_minute: i128 = 60 * ns_per_second;
-const ns_per_hour: i128 = 3600 * ns_per_second;
-const ns_per_day: i128 = 86_400 * ns_per_second;
-const ns_per_week: i128 = 7 * ns_per_day;
-
 pub fn isZero(self: Span) bool {
-    return self.years == 0 and self.months == 0 and self.weeks == 0 and self.days == 0 and
-        self.hours == 0 and self.minutes == 0 and self.seconds == 0 and
-        self.milliseconds == 0 and self.microseconds == 0 and self.nanoseconds == 0;
+    return self.eql(.zero);
 }
 
 pub fn validate(self: Span) !void {
     var positive = false;
     var negative = false;
-    inline for (.{
-        self.years,        self.months,      self.weeks,   self.days,
-        self.hours,        self.minutes,     self.seconds, self.milliseconds,
-        self.microseconds, self.nanoseconds,
-    }) |value| {
+    inline for (@typeInfo(Span).@"struct".field_names) |field_name| {
+        const value = @field(self, field_name);
         if (value > 0) positive = true;
         if (value < 0) negative = true;
     }
@@ -71,11 +62,8 @@ pub fn validate(self: Span) !void {
 }
 
 pub fn signum(self: Span) i8 {
-    inline for (.{
-        self.years,        self.months,      self.weeks,   self.days,
-        self.hours,        self.minutes,     self.seconds, self.milliseconds,
-        self.microseconds, self.nanoseconds,
-    }) |value| {
+    inline for (@typeInfo(Span).@"struct".field_names) |field_name| {
+        const value = @field(self, field_name);
         if (value > 0) return 1;
         if (value < 0) return -1;
     }
@@ -134,44 +122,26 @@ pub fn onlyTime(self: Span) Span {
 }
 
 pub fn eql(self: Span, other: Span) bool {
-    return self.years == other.years and self.months == other.months and
-        self.weeks == other.weeks and self.days == other.days and
-        self.hours == other.hours and self.minutes == other.minutes and
-        self.seconds == other.seconds and self.milliseconds == other.milliseconds and
-        self.microseconds == other.microseconds and self.nanoseconds == other.nanoseconds;
+    return meta.eql(self, other);
 }
 
 pub fn checkedNeg(self: Span) !Span {
     try self.validate();
-    return .{
-        .years = try negateField(self.years),
-        .months = try negateField(self.months),
-        .weeks = try negateField(self.weeks),
-        .days = try negateField(self.days),
-        .hours = try negateField(self.hours),
-        .minutes = try negateField(self.minutes),
-        .seconds = try negateField(self.seconds),
-        .milliseconds = try negateField(self.milliseconds),
-        .microseconds = try negateField(self.microseconds),
-        .nanoseconds = try negateField(self.nanoseconds),
-    };
+    var out: Span = .{};
+    inline for (@typeInfo(Span).@"struct".field_names) |field_name| {
+        @field(out, field_name) = try negateField(@field(self, field_name));
+    }
+    return out;
 }
 
 pub fn checkedMul(self: Span, factor: i64) !Span {
     try self.validate();
     if (factor == 0) return .{};
-    return .{
-        .years = try mulField(self.years, factor),
-        .months = try mulField(self.months, factor),
-        .weeks = try mulField(self.weeks, factor),
-        .days = try mulField(self.days, factor),
-        .hours = try mulField(self.hours, factor),
-        .minutes = try mulField(self.minutes, factor),
-        .seconds = try mulField(self.seconds, factor),
-        .milliseconds = try mulField(self.milliseconds, factor),
-        .microseconds = try mulField(self.microseconds, factor),
-        .nanoseconds = try mulField(self.nanoseconds, factor),
-    };
+    var out: Span = .{};
+    inline for (@typeInfo(Span).@"struct".field_names) |field_name| {
+        @field(out, field_name) = try mulField(@field(self, field_name), factor);
+    }
+    return out;
 }
 
 pub fn checkedAdd(self: Span, other: Span, options: AddOptions) !Span {
@@ -271,7 +241,7 @@ fn totalCalendar(start: DateTime, end: DateTime, unit: Unit) !f64 {
     setField(&span1, unit, try addField(value, sign));
     var r1 = civilNs(try start.checkedAdd(span1));
     const end_ns = civilNs(end);
-    if (unit == .month and signOf(end_ns - r1) == sign) {
+    if (unit == .month and math.sign(end_ns - r1) == sign) {
         value = try addField(value, sign);
         whole = relspan.withoutLower(unit);
         setField(&whole, unit, value);
@@ -338,7 +308,7 @@ fn roundCalendar(
     const mode = options.mode;
     if (smallest == .nanosecond and options.increment == 1) return relspan;
     if (!smallest.isCalendar()) {
-        const time_ns = timeNs(relspan);
+        const time_ns = relspan.timeNanoseconds();
         const step = smallest.toNanoseconds().? * options.increment;
         const rounded_time = mode.roundI128(time_ns, step);
         const calendar = relspan.withoutLower(.day);
@@ -351,20 +321,19 @@ fn roundCalendar(
         var high = relspan.withoutLower(smallest);
         setField(&high, smallest, 0);
         if (smallest == .day) {
-            high.days = 0;
-            const lower = @as(i128, relspan.days) * ns_per_day + timeNs(relspan);
-            const step = options.increment * ns_per_day;
+            const lower = @as(i128, relspan.days) * std_time.ns_per_day + relspan.timeNanoseconds();
+            const step = options.increment * std_time.ns_per_day;
             const rounded = mode.roundI128(lower, step);
-            const days: i64 = @intCast(@divTrunc(rounded, ns_per_day));
+            const days: i64 = @intCast(@divTrunc(rounded, std_time.ns_per_day));
             high.days = days;
             const candidate = try start.checkedAdd(high);
             return start.until(candidate, largest);
         }
-        const lower = @as(i128, relspan.weeks) * ns_per_week +
-            @as(i128, relspan.days) * ns_per_day + timeNs(relspan);
-        const step = options.increment * ns_per_week;
+        const lower = @as(i128, relspan.weeks) * std_time.ns_per_week +
+            @as(i128, relspan.days) * std_time.ns_per_day + relspan.timeNanoseconds();
+        const step = options.increment * std_time.ns_per_week;
         const rounded = mode.roundI128(lower, step);
-        const weeks: i64 = @intCast(@divTrunc(rounded, ns_per_week));
+        const weeks: i64 = @intCast(@divTrunc(rounded, std_time.ns_per_week));
         high.weeks = weeks;
         const candidate = try start.checkedAdd(high);
         return start.until(candidate, largest);
@@ -430,29 +399,23 @@ fn relativeDateTime(value: Relative) DateTime {
 }
 
 pub fn civilNs(dt: DateTime) i128 {
-    const day: i128 = dt.date.toUnixEpochDay();
-    const secs: i128 = @as(
-        i128,
-        dt.time.hour,
-    ) * 3600 + @as(i128, dt.time.minute) * 60 + dt.time.second;
-    return day * ns_per_day + secs * ns_per_second + dt.time.nanosecond;
+    return dt.toUnixEpochNanoseconds();
 }
 
-fn timeNs(span: Span) i128 {
-    return @as(i128, span.hours) * ns_per_hour +
-        @as(i128, span.minutes) * ns_per_minute +
-        @as(i128, span.seconds) * ns_per_second +
-        @as(i128, span.milliseconds) * 1_000_000 +
-        @as(i128, span.microseconds) * 1_000 +
-        span.nanoseconds;
+/// Total nanoseconds of the time-only fields (hours through nanoseconds).
+pub fn timeNanoseconds(self: Span) i128 {
+    return @as(i128, self.hours) * std_time.ns_per_hour +
+        @as(i128, self.minutes) * std_time.ns_per_min +
+        @as(i128, self.seconds) * std_time.ns_per_s +
+        @as(i128, self.milliseconds) * std_time.ns_per_ms +
+        @as(i128, self.microseconds) * std_time.ns_per_us +
+        self.nanoseconds;
 }
 
 fn fixedNs(self: Span) i128 {
-    return @as(i128, self.years) * 0 +
-        @as(i128, self.months) * 0 +
-        @as(i128, self.weeks) * ns_per_week +
-        @as(i128, self.days) * ns_per_day +
-        timeNs(self);
+    return @as(i128, self.weeks) * std_time.ns_per_week +
+        @as(i128, self.days) * std_time.ns_per_day +
+        self.timeNanoseconds();
 }
 
 fn signedFromNs(ns: i128) !SignedDuration {
@@ -463,7 +426,7 @@ pub fn fromInvariantNs(largest: Unit, ns: i128) !Span {
     if (largest == .month or largest == .year) return error.InvalidUnit;
     if (ns == 0) return .{};
     const sign: i8 = if (ns < 0) -1 else 1;
-    var magnitude: u128 = if (ns < 0) @intCast(-ns) else @intCast(ns);
+    var magnitude: u128 = @abs(ns);
     var span: Span = .{};
     const units = [_]Unit{
         .week,
@@ -518,12 +481,6 @@ fn setField(span: *Span, unit: Unit, value: i64) void {
         .microsecond => span.microseconds = value,
         .nanosecond => span.nanoseconds = value,
     }
-}
-
-fn signOf(value: i128) i8 {
-    if (value > 0) return 1;
-    if (value < 0) return -1;
-    return 0;
 }
 
 fn negateField(value: i64) !i64 {

@@ -7,6 +7,7 @@
 const std = @import("std");
 const math = std.math;
 const testing = std.testing;
+const std_time = std.time;
 
 const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
@@ -23,11 +24,6 @@ pub const min: Timestamp = .{ .seconds = -377_705_023_201, .nanoseconds = 0 };
 pub const max: Timestamp = .{ .seconds = 253_402_207_200, .nanoseconds = 999_999_999 };
 pub const unix_epoch: Timestamp = .{ .seconds = 0, .nanoseconds = 0 };
 
-const nanos_per_second_64: i64 = 1_000_000_000;
-const seconds_per_day: i64 = 86_400;
-const seconds_per_hour: i64 = 3_600;
-const seconds_per_minute: i64 = 60;
-
 /// Creates a timestamp, balancing a negative nanosecond part into the
 /// preceding second. The nanosecond part must fit in one second in either
 /// direction.
@@ -36,8 +32,8 @@ pub fn init(seconds: i64, nanoseconds: i32) !Timestamp {
         @branchHint(.cold);
         return error.InvalidNanosecond;
     }
-    const carry: i64 = @divFloor(@as(i64, nanoseconds), nanos_per_second_64);
-    const rem: i32 = @intCast(@mod(@as(i64, nanoseconds), nanos_per_second_64));
+    const carry: i64 = @divFloor(@as(i64, nanoseconds), std_time.ns_per_s);
+    const rem: i32 = @intCast(@mod(@as(i64, nanoseconds), std_time.ns_per_s));
     const secs = math.add(i64, seconds, carry) catch {
         @branchHint(.cold);
         return error.OutOfRange;
@@ -58,39 +54,38 @@ pub fn fromSeconds(seconds: i64) !Timestamp {
 }
 
 pub fn fromMilliseconds(milliseconds: i64) !Timestamp {
-    const secs = @divFloor(milliseconds, 1_000);
+    const secs = @divFloor(milliseconds, std_time.ms_per_s);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
     }
-    const rem: i32 = @intCast(@mod(milliseconds, 1_000));
-    return .{ .seconds = secs, .nanoseconds = rem * 1_000_000 };
+    const rem: i32 = @intCast(@mod(milliseconds, std_time.ms_per_s));
+    return .{ .seconds = secs, .nanoseconds = rem * std_time.ns_per_ms };
 }
 
 pub fn fromMicroseconds(microseconds: i64) !Timestamp {
-    const secs = @divFloor(microseconds, 1_000_000);
+    const secs = @divFloor(microseconds, std_time.us_per_s);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
     }
-    const rem: i32 = @intCast(@mod(microseconds, 1_000_000));
-    return .{ .seconds = secs, .nanoseconds = rem * 1_000 };
+    const rem: i32 = @intCast(@mod(microseconds, std_time.us_per_s));
+    return .{ .seconds = secs, .nanoseconds = rem * std_time.ns_per_us };
 }
 
 pub fn fromNanoseconds(nanoseconds: i128) !Timestamp {
-    const billion: i128 = nanos_per_second_64;
-    const secs = @divFloor(nanoseconds, billion);
+    const secs = @divFloor(nanoseconds, std_time.ns_per_s);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
         return error.OutOfRange;
     }
-    const rem: i32 = @intCast(@mod(nanoseconds, billion));
+    const rem: i32 = @intCast(@mod(nanoseconds, std_time.ns_per_s));
     return .{ .seconds = @intCast(secs), .nanoseconds = rem };
 }
 
 /// Returns this instant as nanoseconds since the Unix epoch.
 pub fn toNanoseconds(self: Timestamp) i128 {
-    return @as(i128, self.seconds) * nanos_per_second_64 + self.nanoseconds;
+    return @as(i128, self.seconds) * std_time.ns_per_s + self.nanoseconds;
 }
 
 /// Converts this instant to the civil time at the given offset.
@@ -99,18 +94,16 @@ pub fn toNanoseconds(self: Timestamp) i128 {
 /// supported offset on either side of the civil range.
 pub fn toDateTime(self: Timestamp, offset: Offset) DateTime {
     const local = self.seconds + @as(i64, offset.seconds);
-    const epoch_day = @divFloor(local, seconds_per_day);
-    const second_of_day = @mod(local, seconds_per_day);
+    const epoch_day = @divFloor(local, std_time.s_per_day);
+    const second_of_day = @mod(local, std_time.s_per_day);
     const nanos: u32 = @intCast(self.nanoseconds);
     return datetimeFromEpochParts(@intCast(epoch_day), @intCast(second_of_day), nanos);
 }
 
 /// Converts a civil time at the given offset to an instant.
 pub fn fromDateTime(dt: DateTime, offset: Offset) !Timestamp {
-    const local = @as(i64, dt.date.toUnixEpochDay()) * seconds_per_day +
-        @as(i64, dt.time.hour) * seconds_per_hour +
-        @as(i64, dt.time.minute) * seconds_per_minute +
-        @as(i64, dt.time.second);
+    const local = @as(i64, dt.date.toUnixEpochDay()) * std_time.s_per_day +
+        dt.time.toSecondOfDay();
     const secs = local - @as(i64, offset.seconds);
     if (secs < min.seconds or secs > max.seconds) {
         @branchHint(.cold);
@@ -134,19 +127,7 @@ pub fn eql(self: Timestamp, other: Timestamp) bool {
 
 fn datetimeFromEpochParts(epoch_day: i32, second_of_day: u32, nanos: u32) DateTime {
     const date = Date.fromUnixEpochDay(epoch_day) catch unreachable;
-    return .fromParts(date, timeFromSecondOfDay(second_of_day, nanos));
-}
-
-/// Ben Joffe's parallel fixed-point time-of-day algorithm:
-/// https://www.benjoffe.com/fast-time-of-day#new2
-fn timeFromSecondOfDay(second_of_day: u32, nanos: u32) Time {
-    const hprd: u64 = @as(u64, second_of_day) * 1_193_047;
-    const mlow: u32 = @truncate(@as(u64, second_of_day) * 71_582_789);
-    const hlow: u32 = @truncate(hprd);
-    const hour: u8 = @intCast(hprd >> 32);
-    const minute: u8 = @intCast((@as(u64, hlow) * 60) >> 32);
-    const second: u8 = @intCast((@as(u64, mlow) * 60) >> 32);
-    return Time.init(hour, minute, second, nanos) catch unreachable;
+    return .fromParts(date, Time.fromSecondOfDay(second_of_day, nanos));
 }
 
 /// Add an exact duration, returning `error.OutOfRange` outside the range.
@@ -234,16 +215,6 @@ test "subsecond conversions" {
         error.OutOfRange,
         Timestamp.fromNanoseconds(@as(i128, Timestamp.max.seconds) * 1_000_000_000 + 1_000_000_000),
     );
-}
-
-test "time of day matches division across a full day" {
-    var second: u32 = 0;
-    while (second < 86_400) : (second += 1) {
-        const time = timeFromSecondOfDay(second, 0);
-        try testing.expectEqual(@as(u8, @intCast(second / 3600)), time.hour);
-        try testing.expectEqual(@as(u8, @intCast((second % 3600) / 60)), time.minute);
-        try testing.expectEqual(@as(u8, @intCast(second % 60)), time.second);
-    }
 }
 
 test "negative instant just before a transition" {
