@@ -1127,6 +1127,1560 @@ def rfc9557_vectors():
           rows)
 
 
+
+# --- Milestone 2: durations, spans, civil arithmetic -------------------------
+
+UNIT_ORDER = {"nanosecond": 0, "microsecond": 1, "millisecond": 2, "second": 3,
+              "minute": 4, "hour": 5, "day": 6, "week": 7, "month": 8, "year": 9}
+UNIT_NS = {"nanosecond": 1, "microsecond": 10**3, "millisecond": 10**6,
+           "second": 10**9, "minute": 60 * 10**9, "hour": 3600 * 10**9,
+           "day": 86400 * 10**9, "week": 7 * 86400 * 10**9}
+SPAN_FIELDS = ("years", "months", "weeks", "days", "hours", "minutes",
+               "seconds", "milliseconds", "microseconds", "nanoseconds")
+I64_MIN = -(2**63)
+I64_MAX = 2**63 - 1
+DAY_NS = 86400 * 10**9
+
+
+class M2Error(Exception):
+    def __init__(self, tag):
+        super().__init__(tag)
+        self.tag = tag
+
+
+def trunc_div(a, b):
+    q = abs(a) // abs(b)
+    return -q if (a < 0) != (b < 0) else q
+
+
+def trunc_mod(a, b):
+    return a - trunc_div(a, b) * b
+
+
+def round_i128(quantity, increment, mode):
+    quotient = trunc_div(quantity, increment)
+    remainder = quantity - quotient * increment
+    if remainder == 0:
+        return quantity
+    sign = -1 if remainder < 0 else 1
+    tiebreaker = abs(remainder) * 2
+    tie = tiebreaker == increment
+    nearer = tiebreaker > increment
+    if mode == "ceil":
+        if sign > 0:
+            quotient += sign
+    elif mode == "floor":
+        if sign < 0:
+            quotient += sign
+    elif mode == "expand":
+        quotient += sign
+    elif mode == "trunc":
+        pass
+    elif mode == "halfCeil":
+        if nearer or (tie and sign > 0):
+            quotient += sign
+    elif mode == "halfFloor":
+        if nearer or (tie and sign < 0):
+            quotient += sign
+    elif mode == "halfExpand":
+        if nearer or tie:
+            quotient += sign
+    elif mode == "halfTrunc":
+        if nearer:
+            quotient += sign
+    elif mode == "halfEven":
+        if nearer or (tie and (quotient % 2) == 1):
+            quotient += sign
+    else:
+        raise AssertionError(mode)
+    return quotient * increment
+
+
+def for_negative(mode):
+    return {"ceil": "floor", "floor": "ceil",
+            "halfCeil": "halfFloor", "halfFloor": "halfCeil"}.get(mode, mode)
+
+
+def sign_of(v):
+    return -1 if v < 0 else (1 if v > 0 else 0)
+
+
+# --- SignedDuration oracle ---
+
+def sd_normalize(seconds, nanos):
+    """Mirror SignedDuration.init's carry/align rules, with i64 overflow."""
+    secs, ns = seconds, nanos
+    if ns <= -1_000_000_000 or ns >= 1_000_000_000:
+        carry = trunc_div(ns, 1_000_000_000)
+        rest = ns - carry * 1_000_000_000
+        secs = secs + carry
+        if secs < I64_MIN or secs > I64_MAX:
+            raise M2Error("OutOfRange")
+        ns = rest
+    if ns != 0 and secs != 0 and ((secs < 0) != (ns < 0)):
+        if secs < 0:
+            secs += 1
+            ns -= 1_000_000_000
+        else:
+            secs -= 1
+            ns += 1_000_000_000
+    return (secs, ns)
+
+
+def sd_from_ns(ns):
+    secs = trunc_div(ns, 10**9)
+    rem = ns - secs * 10**9
+    if secs < I64_MIN or secs > I64_MAX:
+        raise M2Error("OutOfRange")
+    return (secs, rem)
+
+
+def sd_ns(secs, nanos):
+    return secs * 10**9 + nanos
+
+
+def signed_duration_vectors():
+    rows = []
+
+    def ok(op, a_s, a_ns, b, c, exp, exp_text=""):
+        rows.append(("ok", op, str(a_s), "" if a_ns is None else str(a_ns),
+                     str(b) if b is not None else "", str(c) if c is not None else "",
+                     "-", str(exp[0]), str(exp[1]), exp_text))
+
+    def err(op, a_s, a_ns, b, c, tag, exp_text=""):
+        rows.append(("err", op, str(a_s), "" if a_ns is None else str(a_ns),
+                     str(b) if b is not None else "", str(c) if c is not None else "",
+                     tag, "-", "-", exp_text))
+
+    # init balancing and overflow.
+    for secs, nanos in ((0, 0), (12, -1), (-12, 1), (0, -1), (0, 1),
+                        (12, 1_999_999_999), (12, -1_999_999_999),
+                        (-12, 1_999_999_999), (-12, -1_999_999_999),
+                        (I64_MAX, 0), (I64_MIN, 0), (I64_MAX, -1),
+                        (I64_MAX, 1), (I64_MIN, 1), (I64_MIN, -1),
+                        (I64_MAX, 1_000_000_000), (I64_MAX, 2_000_000_000),
+                        (I64_MIN, -1_000_000_000), (I64_MIN, -2_000_000_000)):
+        try:
+            res = sd_normalize(secs, nanos)
+            ok("init", secs, nanos, None, None, res)
+        except M2Error as e:
+            err("init", secs, nanos, None, None, e.tag)
+
+    # from_* constructors.
+    for op, fn in (
+        ("from_ms", lambda v: sd_normalize(trunc_div(v, 1000), trunc_mod(v, 1000) * 1_000_000)),
+        ("from_us", lambda v: sd_normalize(trunc_div(v, 1_000_000), trunc_mod(v, 1_000_000) * 1_000)),
+        ("from_ns", lambda v: sd_normalize(trunc_div(v, 10**9), trunc_mod(v, 10**9))),
+        ("from_sec", lambda v: (v, 0)),
+    ):
+        for v in (0, 1, -1, 999, -999, 1000, -1000, 1_500, -1_500,
+                  999_999_999, -999_999_999, 1_000_000_001, -1_000_000_001,
+                  I64_MAX, I64_MIN, I64_MAX // 1_000_000 - 7):
+            ok(op, v, None, None, None, fn(v))
+    for op, mul in (("from_minutes", 60), ("from_hours", 3600)):
+        for v in (0, 1, -1, 99, -99, I64_MAX // mul, I64_MIN // mul,
+                  I64_MAX // mul + 1, -(abs(I64_MIN) // mul) - 1):
+            secs = v * mul
+            if secs < I64_MIN or secs > I64_MAX:
+                err(op, v, None, None, None, "OutOfRange")
+            else:
+                ok(op, v, None, None, None, (secs, 0))
+    for ns in (0, 1, -1, 999_999_999, -999_999_999, 10**9, -10**9,
+               I64_MAX * 10**9 + 999_999_999,
+               I64_MIN * 10**9 - 999_999_999,
+               I64_MAX * 10**9 + 10**9,
+               I64_MIN * 10**9 - 10**9 - 1,
+               2**127 - 1, -(2**127)):
+        try:
+            ok("from_ns128", ns, None, None, None, sd_from_ns(ns))
+        except M2Error as e:
+            err("from_ns128", ns, None, None, None, e.tag)
+
+    # Arithmetic.
+    samples = [(0, 0), (1, 0), (-1, 0), (1, 500_000_000), (-1, -500_000_000),
+               (0, 1), (0, -1), (I64_MAX, 999_999_999), (I64_MIN, -999_999_999),
+               (I64_MAX, 0), (I64_MIN, 0), (12345, 678_900_000)]
+    # explicit neg cases
+    for a in samples:
+        if a[0] == I64_MIN:
+            err("neg", a[0], a[1], None, None, "OutOfRange")
+        else:
+            ok("neg", a[0], a[1], None, None, (-a[0], -a[1]))
+    for a, b in (((1, 500_000_000), (2, 500_000_000)),
+                 ((I64_MAX, 0), (1, 0)),
+                 ((I64_MIN, 0), (-1, 0)),
+                 ((I64_MAX, 999_999_999), (0, 1)),
+                 ((-1, -500_000_000), (1, 500_000_000)),
+                 ((I64_MIN, 0), (I64_MIN, 0))):
+        try:
+            ok("add", a[0], a[1], f"{b[0]}:{b[1]}", None,
+               sd_from_ns(sd_ns(*a) + sd_ns(*b)))
+        except M2Error as e:
+            err("add", a[0], a[1], f"{b[0]}:{b[1]}", None, e.tag)
+        try:
+            ok("sub", a[0], a[1], f"{b[0]}:{b[1]}", None,
+               sd_from_ns(sd_ns(*a) - sd_ns(*b)))
+        except M2Error as e:
+            err("sub", a[0], a[1], f"{b[0]}:{b[1]}", None, e.tag)
+    for a in ((1, 500_000_000), (-1, -500_000_000), (I64_MAX, 999_999_999),
+              (I64_MIN, -999_999_999), (0, 1)):
+        for factor in (0, 1, -1, 2, -3, 7, 2**31 - 1, -(2**31)):
+            try:
+                ok("mul", a[0], a[1], factor, None, sd_from_ns(sd_ns(*a) * factor))
+            except M2Error as e:
+                err("mul", a[0], a[1], factor, None, e.tag)
+        for divisor in (0, 1, -1, 2, -3, 3, 7, 2**31 - 1, -(2**31)):
+            if divisor == 0:
+                err("div", a[0], a[1], divisor, None, "DivisionByZero")
+                continue
+            try:
+                ok("div", a[0], a[1], divisor, None,
+                   sd_from_ns(trunc_div(sd_ns(*a), divisor)))
+            except M2Error as e:
+                err("div", a[0], a[1], divisor, None, e.tag)
+    # as conversions.
+    for a in ((1, 500_000_000), (-1, -500_000_000), (0, -999_999_999),
+              (I64_MAX, 999_999_999), (I64_MIN, -999_999_999)):
+        total = sd_ns(*a)
+        ok("as_ns", a[0], a[1], None, None, (0, 0), str(total))
+        ok("as_ms", a[0], a[1], None, None, (0, 0), str(trunc_div(total, 1_000_000)))
+        ok("as_us", a[0], a[1], None, None, (0, 0), str(trunc_div(total, 1_000)))
+        ok("as_sec", a[0], a[1], None, None, (0, 0), str(trunc_div(total, 10**9)))
+        ok("subsec", a[0], a[1], None, None, (0, 0), str(a[1]))
+        ok("signum", a[0], a[1], None, None, (0, 0), str(sign_of(total)))
+
+    # round: units, increments, all modes, positive and negative.
+    units = ("nanosecond", "microsecond", "millisecond", "second",
+             "minute", "hour")
+    modes = ("ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor",
+             "halfExpand", "halfTrunc", "halfEven")
+    values = [(0, 0), (1, 0), (-1, 0), (1, 500_000_000), (-1, -500_000_000),
+              (2, 500_000_000), (-2, -500_000_000), (1, 100_000_000),
+              (-1, -100_000_000), (0, 1), (0, -1), (1, 999_999_999),
+              (-1, -999_999_999), (3599, 500_000_000), (-3599, -500_000_000)]
+    for (secs, nanos) in values:
+        for unit in ("second", "minute", "hour"):
+            for mode in modes:
+                increment = 1
+                step = UNIT_NS[unit] * increment
+                rounded = round_i128(sd_ns(secs, nanos), step, mode)
+                try:
+                    ok("round", secs, nanos, unit, f"{increment},{mode}", sd_from_ns(rounded))
+                except M2Error as e:
+                    err("round", secs, nanos, unit, f"{increment},{mode}", e.tag)
+    for unit, increment in (("millisecond", 500), ("microsecond", 250),
+                            ("nanosecond", 7), ("second", 2), ("second", 3),
+                            ("second", 15), ("second", 500), ("minute", 5),
+                            ("minute", 15), ("hour", 6), ("hour", 12)):
+        for mode in ("halfExpand", "halfEven", "ceil", "floor", "trunc",
+                     "expand", "halfCeil", "halfFloor", "halfTrunc"):
+            step = UNIT_NS[unit] * increment
+            for (secs, nanos) in ((1, 234_567_890), (-1, -234_567_890),
+                                  (2, 500_000_000), (-2, -500_000_000),
+                                  (0, 0), (1, 0)):
+                rounded = round_i128(sd_ns(secs, nanos), step, mode)
+                try:
+                    ok("round", secs, nanos, unit, f"{increment},{mode}", sd_from_ns(rounded))
+                except M2Error as e:
+                    err("round", secs, nanos, unit, f"{increment},{mode}", e.tag)
+    for unit in ("day", "week", "month", "year"):
+        err("round", 1, 0, unit, "1,halfExpand", "InvalidUnit")
+    for increment in (0, -1, 1_000_000_001, I64_MAX, I64_MIN):
+        err("round", 1, 0, "second", f"{increment},halfExpand", "InvalidIncrement")
+    try:
+        rounded = round_i128(sd_ns(I64_MAX, 999_999_999), UNIT_NS["hour"] * 12, "halfExpand")
+        ok("round", I64_MAX, 999_999_999, "hour", "12,halfExpand", sd_from_ns(rounded))
+    except M2Error as e:
+        err("round", I64_MAX, 999_999_999, "hour", "12,halfExpand", e.tag)
+    # Rounding up past the maximum duration is OutOfRange.
+    err("round", I64_MAX, 999_999_999, "hour", "1,ceil", "OutOfRange")
+
+    write("signed_duration.tsv",
+          "kind\top\ta_seconds\ta_nanos\tb\tc\texpected_error\texp_seconds\texp_nanos\texp_text",
+          rows)
+
+
+# --- Civil arithmetic oracle (jiff semantics) ---
+
+def m2_is_leap(y):
+    return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+
+
+def m2_dim(y, m):
+    lengths = [31, 29 if m2_is_leap(y) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return lengths[m - 1]
+
+
+def m2_epoch(y, m, d):
+    return days_from_civil(y, m, d)
+
+
+MIN_EPOCH = days_from_civil(-9999, 1, 1)
+MAX_EPOCH = days_from_civil(9999, 12, 31)
+
+
+def m2_add_months(y, m, d, months, years):
+    total = y * 12 + (m - 1) + months + years * 12
+    y2 = total // 12
+    m2 = total % 12 + 1
+    if y2 < -9999 or y2 > 9999:
+        raise M2Error("OutOfRange")
+    d2 = min(d, m2_dim(y2, m2))
+    return (y2, m2, d2)
+
+
+def span_time_ns(sp):
+    # hours through nanoseconds
+    return (sp[4] * UNIT_NS["hour"] + sp[5] * UNIT_NS["minute"] +
+            sp[6] * UNIT_NS["second"] + sp[7] * UNIT_NS["millisecond"] +
+            sp[8] * UNIT_NS["microsecond"] + sp[9])
+
+
+def span_fixed_ns(sp):
+    return sp[2] * UNIT_NS["week"] + sp[3] * UNIT_NS["day"] + span_time_ns(sp)
+
+
+def span_validate(sp):
+    pos = any(v > 0 for v in sp)
+    neg = any(v < 0 for v in sp)
+    if pos and neg:
+        raise M2Error("InvalidSpan")
+
+
+def check_i64(v):
+    if v < I64_MIN or v > I64_MAX:
+        raise M2Error("OutOfRange")
+    return v
+
+
+def add_date_span(date, sp):
+    span_validate(sp)
+    y, m, d = date
+    if all(v == 0 for v in sp):
+        return date
+    if sp[0] == 0 and sp[1] == 0 and sp[2] == 0 and all(v == 0 for v in sp[4:]):
+        days = sp[3]
+        e = m2_epoch(y, m, d) + days
+        if e < MIN_EPOCH or e > MAX_EPOCH:
+            raise M2Error("OutOfRange")
+        return civil_from_days(e)
+    if sp[0] != 0 or sp[1] != 0:
+        y, m, d = m2_add_months(y, m, d, sp[1], sp[0])
+    days = 7 * sp[2] + sp[3]
+    if any(v != 0 for v in sp[4:]):
+        time_ns = span_time_ns(sp)
+        days += trunc_div(time_ns, DAY_NS)
+    e = m2_epoch(y, m, d) + days
+    if e < MIN_EPOCH or e > MAX_EPOCH:
+        raise M2Error("OutOfRange")
+    return civil_from_days(e)
+
+
+def time_of_day_ns(dt):
+    y, mo, d, h, mi, s, ns = dt
+    return h * 3600 * 10**9 + mi * 60 * 10**9 + s * 10**9 + ns
+
+
+def split_tod(total_ns):
+    days = total_ns // DAY_NS
+    rem = total_ns % DAY_NS
+    h = rem // (3600 * 10**9)
+    rem %= 3600 * 10**9
+    mi = rem // (60 * 10**9)
+    rem %= 60 * 10**9
+    s = rem // 10**9
+    ns = rem % 10**9
+    return days, (h, mi, s, ns)
+
+
+def add_dt_span(dt, sp):
+    span_validate(sp)
+    y, m, d, h, mi, s, ns = dt
+    if all(v == 0 for v in sp):
+        return dt
+    tod = h * 3600 * 10**9 + mi * 60 * 10**9 + s * 10**9 + ns
+    sum_ns = tod + span_time_ns(sp)
+    days, new_time = split_tod(sum_ns)
+    cal = (0, sp[1], sp[2], sp[3], 0, 0, 0, 0, 0, 0) if sp[0] == 0 else (sp[0], sp[1], sp[2], sp[3], 0, 0, 0, 0, 0, 0)
+    new_date = add_date_span((y, m, d), (sp[0], sp[1], sp[2], sp[3], 0, 0, 0, 0, 0, 0))
+    e = m2_epoch(*new_date) + days
+    if e < MIN_EPOCH or e > MAX_EPOCH:
+        raise M2Error("OutOfRange")
+    ny, nmo, nd = civil_from_days(e)
+    return (ny, nmo, nd) + new_time
+
+
+def add_dt_duration(dt, dur_ns):
+    y, m, d, h, mi, s, ns = dt
+    tod = h * 3600 * 10**9 + mi * 60 * 10**9 + s * 10**9 + ns
+    days, new_time = split_tod(tod + dur_ns)
+    e = m2_epoch(y, m, d) + days
+    if e < MIN_EPOCH or e > MAX_EPOCH:
+        raise M2Error("OutOfRange")
+    ny, nmo, nd = civil_from_days(e)
+    return (ny, nmo, nd) + new_time
+
+
+def add_date_duration(date, dur_ns):
+    days = trunc_div(sd_ns(0, 0) + dur_ns, DAY_NS) if False else None
+    # jiff Date.checkedAddDuration uses duration.as_civil_days = secs / 86400
+    # (trunc toward zero), which equals trunc(ns / DAY_NS).
+    days = trunc_div(dur_ns, DAY_NS)
+    e = m2_epoch(*date) + days
+    if e < MIN_EPOCH or e > MAX_EPOCH:
+        raise M2Error("OutOfRange")
+    return civil_from_days(e)
+
+
+def month_add_one(y, m, delta):
+    total = y * 12 + (m - 1) + delta
+    return (total // 12, total % 12 + 1)
+
+
+def date_until(d1, d2, largest):
+    if d1 == d2:
+        return (0,) * 10
+    if UNIT_ORDER[largest] <= UNIT_ORDER["week"]:
+        days = m2_epoch(*d2) - m2_epoch(*d1)
+        weeks = 0
+        if largest == "week":
+            weeks = trunc_div(days, 7)
+            days = days - weeks * 7
+        out = [0] * 10
+        out[2] = weeks
+        out[3] = days
+        return tuple(out)
+    year1, month1, day1 = d1
+    year2, month2, day2 = d2
+    years = year2 - year1
+    months = month2 - month1
+    days = day2 - day1
+    if years != 0 or months != 0:
+        sign = sign_of(years) if years != 0 else sign_of(months)
+        days_in_month2 = m2_dim(year2, month2)
+        day_correct = 0
+        if sign_of(days) == -sign:
+            year2, month2 = month_add_one(year2, month2, -sign)
+            years = year2 - year1
+            months = month2 - month1
+            original_days_in_month1 = days_in_month2
+            days_in_month2 = m2_dim(year2, month2)
+            day_correct = -original_days_in_month1 if sign < 0 else days_in_month2
+        day0_trunc = min(day1, days_in_month2)
+        days = day2 - day0_trunc + day_correct
+        if years != 0:
+            months = month2 - month1
+            if sign_of(months) == -sign:
+                month_correct = sign * 12
+                year2 -= sign
+                years = year2 - year1
+                months = month2 - month1 + month_correct
+    if largest == "month" and years != 0:
+        months += years * 12
+        years = 0
+    out = [0] * 10
+    out[0] = years
+    out[1] = months
+    out[3] = days
+    return tuple(out)
+
+
+def from_invariant_ns(largest, ns):
+    if largest in ("month", "year"):
+        raise M2Error("InvalidUnit")
+    if ns == 0:
+        return (0,) * 10
+    sign = -1 if ns < 0 else 1
+    mag = abs(ns)
+    out = [0] * 10
+    idx = {"week": 2, "day": 3, "hour": 4, "minute": 5, "second": 6,
+           "millisecond": 7, "microsecond": 8, "nanosecond": 9}
+    for unit in ("week", "day", "hour", "minute", "second",
+                 "millisecond", "microsecond", "nanosecond"):
+        if UNIT_ORDER[unit] > UNIT_ORDER[largest]:
+            continue
+        unit_ns = UNIT_NS[unit]
+        value = mag // unit_ns
+        mag %= unit_ns
+        check_i64(value)
+        out[idx[unit]] = value * sign
+    return tuple(out)
+
+
+def civil_ns_of(dt):
+    y, m, d, h, mi, s, ns = dt
+    return m2_epoch(y, m, d) * DAY_NS + h * 3600 * 10**9 + mi * 60 * 10**9 + s * 10**9 + ns
+
+
+def dt_until(dt1, dt2, largest):
+    ns1 = civil_ns_of(dt1)
+    ns2 = civil_ns_of(dt2)
+    diff = ns2 - ns1
+    if diff == 0:
+        return (0,) * 10
+    if UNIT_ORDER[largest] <= UNIT_ORDER["day"]:
+        return from_invariant_ns(largest, diff)
+    sign = sign_of(diff)
+    t1 = time_of_day_ns(dt1)
+    t2 = time_of_day_ns(dt2)
+    tdiff = t2 - t1
+    date2 = dt2[:3]
+    if tdiff != 0 and sign_of(tdiff) != sign:
+        if sign > 0:
+            e = m2_epoch(*date2) - 1
+            if e < MIN_EPOCH:
+                raise M2Error("OutOfRange")
+            date2 = civil_from_days(e)
+            tdiff += DAY_NS
+        else:
+            e = m2_epoch(*date2) + 1
+            if e > MAX_EPOCH:
+                raise M2Error("OutOfRange")
+            date2 = civil_from_days(e)
+            tdiff -= DAY_NS
+    date_span = date_until(dt1[:3], date2, largest)
+    time_span = from_invariant_ns("hour", tdiff)
+    out = list(time_span)
+    out[0] = date_span[0]
+    out[1] = date_span[1]
+    out[2] = date_span[2]
+    out[3] = date_span[3]
+    return tuple(out)
+
+
+def fmt_year(y):
+    return ("-" if y < 0 else "") + f"{abs(y):04d}"
+
+
+def fmt_dt(dt):
+    y, m, d, h, mi, s, ns = dt
+    return f"{fmt_year(y)}-{m:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:02d}.{ns:09d}"
+
+
+def parse_dt(text):
+    y = int(text[0:4]) if not text.startswith("-") else -int(text[1:5])
+    if text.startswith("-"):
+        m = int(text[6:8]); d = int(text[9:11])
+        rest = text[12:]
+    else:
+        m = int(text[5:7]); d = int(text[8:10])
+        rest = text[11:]
+    h = int(rest[0:2]); mi = int(rest[3:5]); s = int(rest[6:8])
+    ns = int(rest[9:]) if len(rest) > 9 else 0
+    return (y, m, d, h, mi, s, ns)
+
+
+def fmt_date(d):
+    return f"{fmt_year(d[0])}-{d[1]:02d}-{d[2]:02d}"
+
+
+def parse_date(text):
+    neg = text.startswith("-")
+    off = 1 if neg else 0
+    y = int(text[off:off+4]) * (-1 if neg else 1)
+    m = int(text[off+5:off+7])
+    d = int(text[off+8:off+10])
+    return (y, m, d)
+
+
+def civil_arithmetic_vectors():
+    add_rows = []
+    until_rows = []
+
+    def add_ok(op, src, span, exp):
+        add_rows.append(("ok", op, src, span, "-", "-", exp))
+    def add_err(op, src, span, tag):
+        add_rows.append(("err", op, src, span, tag, "-", "-"))
+
+    dates = [(2024, 1, 31), (2024, 2, 29), (2023, 2, 28), (2024, 12, 31),
+             (2020, 2, 29), (2000, 2, 29), (1900, 2, 28), (9999, 12, 31),
+             (-9999, 1, 1), (0, 2, 29)]
+    spans_date = [(0, 1, 0, 0, 0, 0, 0, 0, 0, 0), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
+                  (1, 0, 0, 0, 0, 0, 0, 0, 0, 0), (1, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+                  (0, 0, 1, 1, 0, 0, 0, 0, 0, 0), (0, 0, 0, 0, 23, 0, 0, 0, 0, 0),
+                  (0, 0, 0, 0, 28, 0, 0, 0, 0, 0), (0, 0, 0, 0, -25, 0, 0, 0, 0, 0),
+                  (0, 0, 0, 2, 0, 0, 0, 0, 0, 0), (0, 0, 0, -1, 0, 0, 0, 0, 0, 0),
+                  (-1, 0, 0, 0, 0, 0, 0, 0, 0, 0), (0, -1, 0, 0, 0, 0, 0, 0, 0, 0),
+                  (0, 0, 0, 0, 0, 0, 0, 0, 0, 1), (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)]
+    for d in dates:
+        for sp in spans_date:
+            for op, sign in (("date_add_span", 1), ("date_sub_span", -1)):
+                sp2 = tuple(v * sign for v in sp)
+                try:
+                    res = add_date_span(d, sp2)
+                    add_ok(op, fmt_date(d), ",".join(map(str, sp)), fmt_date(res))
+                except M2Error as e:
+                    add_err(op, fmt_date(d), ",".join(map(str, sp)), e.tag)
+    # mixed-sign span validation
+    add_err("date_add_span", "2024-01-01", "1,0,0,-1,0,0,0,0,0,0", "InvalidSpan")
+    for d in dates:
+        for dur in ("0:0", "86400:0", "-86400:0", "86399:999999999",
+                    "-86399:-999999999", "172800:0", "3600:0", "-3600:0"):
+            s, ns = (int(x) for x in dur.split(":"))
+            days = trunc_div(sd_ns(s, ns), DAY_NS)
+            e = m2_epoch(*d) + days
+            if e < MIN_EPOCH or e > MAX_EPOCH:
+                add_err("date_add_duration", fmt_date(d), dur, "OutOfRange")
+            else:
+                add_ok("date_add_duration", fmt_date(d), dur, fmt_date(civil_from_days(e)))
+
+    dts = [(2024, 1, 31, 23, 59, 59, 999_999_999), (2024, 2, 29, 12, 0, 0, 0),
+           (2024, 3, 10, 1, 30, 0, 0), (2023, 12, 31, 23, 59, 59, 0),
+           (2024, 12, 31, 23, 59, 59, 999_999_999), (9999, 12, 31, 23, 59, 59, 999_999_999),
+           (-9999, 1, 1, 0, 0, 0, 0), (0, 2, 29, 0, 0, 0, 0),
+           (2024, 6, 15, 12, 34, 56, 123_456_789)]
+    spans_dt = [(0, 1, 0, 0, 0, 0, 0, 0, 0, 0), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
+                (0, 0, 0, 0, 24, 0, 0, 0, 0, 0), (0, 0, 0, 1, 2, 3, 4, 5, 6, 7),
+                (0, 0, 0, 0, -24, 0, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0, 0, 0, 0, -1),
+                (1, 0, 0, 0, 0, 0, 0, 0, 0, 0), (0, 1, 1, 1, 1, 1, 1, 1, 1, 1),
+                (-1, -1, 0, 0, 0, 0, 0, 0, 0, 0), (0, 0, 0, 0, 1, 0, 0, 0, 0, 0),
+                (0, 0, 0, 0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 25, 0, 0, 0, 0, 0),
+                (0, 0, 0, 0, 0, 0, 0, 0, 0, -999_999_999)]
+    for dt in dts:
+        for sp in spans_dt:
+            for op, sign in (("dt_add_span", 1), ("dt_sub_span", -1)):
+                sp2 = tuple(v * sign for v in sp) if sign > 0 else tuple(v * sign for v in sp)
+                try:
+                    res = add_dt_span(dt, sp2)
+                    add_ok(op, fmt_dt(dt), ",".join(map(str, sp)), fmt_dt(res))
+                except M2Error as e:
+                    add_err(op, fmt_dt(dt), ",".join(map(str, sp)), e.tag)
+    add_err("dt_add_span", fmt_dt(dts[0]), "1,0,0,-1,0,0,0,0,0,0", "InvalidSpan")
+    for dt in dts[:4]:
+        for dur in ("0:0", "1:0", "-1:0", "3600:0", "86400:0", "-86400:0",
+                    "86399:999999999", "-86399:-999999999", "90061:1"):
+            s, ns = (int(x) for x in dur.split(":"))
+            try:
+                res = add_dt_duration(dt, sd_ns(s, ns))
+                add_ok("dt_add_duration", fmt_dt(dt), dur, fmt_dt(res))
+            except M2Error as e:
+                add_err("dt_add_duration", fmt_dt(dt), dur, e.tag)
+
+    write("civil_add.tsv",
+          "kind\top\tinput\tspan\texpected_error\texpected_span\texpected",
+          [r for r in add_rows])
+
+    # until vectors.
+    def fmt_span(sp):
+        return ",".join(map(str, sp))
+
+    for d1, d2 in (((2024, 1, 31), (2024, 2, 29)), ((2024, 2, 29), (2024, 1, 31)),
+                   ((2024, 1, 31), (2025, 3, 1)), ((2025, 3, 1), (2024, 1, 31)),
+                   ((2024, 3, 31), (2024, 4, 30)), ((2024, 4, 30), (2024, 3, 31)),
+                   ((2024, 1, 1), (2024, 1, 1)), ((2020, 2, 29), (2024, 2, 29)),
+                   ((2024, 2, 29), (2020, 2, 29)), ((2024, 1, 15), (2024, 3, 10)),
+                   ((1970, 1, 1), (2024, 12, 31)), ((2024, 12, 31), (1970, 1, 1)),
+                   ((-9999, 1, 1), (9999, 12, 31)), ((2024, 5, 31), (2024, 6, 1)),
+                   ((2023, 12, 31), (2024, 3, 1)), ((2024, 3, 1), (2023, 12, 31)),
+                   ((2024, 8, 31), (2024, 9, 30)), ((2024, 9, 30), (2024, 8, 31))):
+        for largest in ("day", "week", "month", "year"):
+            until_rows.append(("ok", "date_until", fmt_date(d1), fmt_date(d2),
+                               largest, "-", fmt_span(date_until(d1, d2, largest))))
+        for largest in ("nanosecond", "microsecond", "millisecond", "second",
+                        "minute", "hour"):
+            until_rows.append(("err", "date_until", fmt_date(d1), fmt_date(d2),
+                               largest, "InvalidUnit", "-"))
+    for dt1, dt2 in (
+        ((2024, 1, 31, 23, 59, 59, 999_999_999), (2024, 2, 29, 0, 0, 0, 0)),
+        ((2024, 2, 29, 0, 0, 0, 0), (2024, 1, 31, 23, 59, 59, 999_999_999)),
+        ((2024, 3, 10, 1, 30, 0, 0), (2024, 3, 10, 2, 30, 0, 0)),
+        ((2024, 3, 10, 2, 30, 0, 0), (2024, 3, 10, 1, 30, 0, 0)),
+        ((2024, 1, 1, 23, 0, 0, 0), (2024, 1, 2, 1, 0, 0, 0)),
+        ((2024, 1, 2, 1, 0, 0, 0), (2024, 1, 1, 23, 0, 0, 0)),
+        ((2024, 1, 31, 12, 0, 0, 0), (2024, 3, 1, 6, 30, 0, 1)),
+        ((2024, 3, 1, 6, 30, 0, 1), (2024, 1, 31, 12, 0, 0, 0)),
+        ((2024, 1, 1, 0, 0, 0, 0), (2024, 1, 1, 0, 0, 0, 0)),
+        ((2024, 1, 1, 0, 0, 0, 0), (2024, 1, 1, 0, 0, 0, 1)),
+        ((2024, 1, 1, 0, 0, 0, 0), (2024, 1, 1, 23, 59, 59, 999_999_999)),
+        ((1970, 1, 1, 0, 0, 0, 0), (2024, 12, 31, 23, 59, 59, 999_999_999)),
+        ((2024, 12, 31, 23, 59, 59, 999_999_999), (1970, 1, 1, 0, 0, 0, 0)),
+        ((2024, 2, 29, 12, 34, 56, 789), (2025, 2, 28, 1, 2, 3, 4)),
+    ):
+        for largest in ("nanosecond", "second", "minute", "hour", "day",
+                        "week", "month", "year"):
+            until_rows.append(("ok", "dt_until", fmt_dt(dt1), fmt_dt(dt2),
+                               largest, "-", fmt_span(dt_until(dt1, dt2, largest))))
+    write("civil_until.tsv",
+          "kind\top\tinput\tother\tlargest\texpected_error\texpected_span",
+          until_rows)
+
+
+
+# --- Span vectors -------------------------------------------------------------
+
+SPAN_UNITS = ("year", "month", "week", "day", "hour", "minute",
+              "second", "millisecond", "microsecond", "nanosecond")
+SPAN_IDX = {name: i for i, name in enumerate(SPAN_UNITS)}
+MIN_EPOCH_DAYS = MIN_EPOCH
+MAX_EPOCH_DAYS = MAX_EPOCH
+
+
+def span_from_list(vals):
+    sp = [0] * 10
+    for i, v in enumerate(vals):
+        sp[i] = v
+    return tuple(sp)
+
+
+def span_str(sp):
+    return ",".join(str(v) for v in sp)
+
+
+def span_largest_unit(sp):
+    for i in range(10):
+        if sp[i] != 0:
+            return SPAN_UNITS[i]
+    return None
+
+
+def span_without_lower(sp, unit):
+    out = list(sp)
+    order = UNIT_ORDER[unit]
+    for i in range(9, -1, -1):
+        if order > i:  # SPAN_FIELDS order year..nanosecond is reverse of Unit order
+            continue
+    # Easier by unit order: zero any unit with order < given unit's order.
+    for name, i in SPAN_IDX.items():
+        if UNIT_ORDER[name] < order:
+            out[i] = 0
+    return tuple(out)
+
+
+def span_time_ns_from_index(sp):
+    return (sp[4] * UNIT_NS["hour"] + sp[5] * UNIT_NS["minute"] +
+            sp[6] * UNIT_NS["second"] + sp[7] * UNIT_NS["millisecond"] +
+            sp[8] * UNIT_NS["microsecond"] + sp[9])
+
+
+def parse_relative(opt):
+    if opt == "none":
+        return None
+    if opt == "day24":
+        return ("day24",)
+    if opt.startswith("date:"):
+        return ("date", parse_date(opt[5:]))
+    if opt.startswith("dt:"):
+        d = parse_dt(opt[3:])
+        return ("dt", d)
+    raise AssertionError(opt)
+
+
+def rel_dt(rel):
+    if rel[0] == "date":
+        y, m, d = rel[1]
+        return (y, m, d, 0, 0, 0, 0)
+    return rel[1]
+
+
+def add_span_dt(dt, sp):
+    return add_dt_span(dt, sp)
+
+
+def span_add(a, b, rel_opt):
+    span_validate(a)
+    span_validate(b)
+    la = span_largest_unit(a) or "nanosecond"
+    lb = span_largest_unit(b) or "nanosecond"
+    max_unit = max(la, lb, key=lambda u: UNIT_ORDER[u])
+    if UNIT_ORDER[max_unit] <= UNIT_ORDER["hour"]:
+        return from_invariant_ns(max_unit, span_fixed_ns(a) + span_fixed_ns(b))
+    rel = parse_relative(rel_opt)
+    if rel is None:
+        raise M2Error("RelativeRequired")
+    if rel[0] == "day24":
+        if max_unit in ("month", "year") or a[0] or a[1] or b[0] or b[1]:
+            raise M2Error("RelativeRequired")
+        return from_invariant_ns(max_unit, span_fixed_ns(a) + span_fixed_ns(b))
+    start = rel_dt(rel)
+    mid = add_span_dt(start, a)
+    end = add_span_dt(mid, b)
+    return dt_until(start, end, max_unit)
+
+
+def span_to_duration(sp, rel_opt):
+    span_validate(sp)
+    if all(v == 0 for v in sp):
+        return (0, 0)
+    largest = span_largest_unit(sp)
+    if UNIT_ORDER[largest] <= UNIT_ORDER["hour"]:
+        return sd_from_ns(span_fixed_ns(sp))
+    rel = parse_relative(rel_opt)
+    if rel is None:
+        raise M2Error("RelativeRequired")
+    if rel[0] == "day24":
+        if sp[0] or sp[1]:
+            raise M2Error("RelativeRequired")
+        return sd_from_ns(span_fixed_ns(sp))
+    start = rel_dt(rel)
+    end = add_span_dt(start, sp)
+    return sd_from_ns(civil_ns_of(end) - civil_ns_of(start))
+
+
+def span_total(sp, unit, rel_opt):
+    span_validate(sp)
+    largest = span_largest_unit(sp) or "nanosecond"
+    max_unit = unit if UNIT_ORDER[unit] >= UNIT_ORDER[largest] else largest
+    if UNIT_ORDER[max_unit] <= UNIT_ORDER["hour"]:
+        return float(span_fixed_ns(sp)) / float(UNIT_NS[unit])
+    rel = parse_relative(rel_opt)
+    if rel is None:
+        raise M2Error("RelativeRequired")
+    if rel[0] == "day24":
+        if unit in ("month", "year") or sp[0] or sp[1]:
+            raise M2Error("RelativeRequired")
+        if all(v == 0 for v in sp):
+            return 0.0
+        return float(span_fixed_ns(sp)) / float(UNIT_NS[unit])
+    if all(v == 0 for v in sp):
+        return 0.0
+    start = rel_dt(rel)
+    end = add_span_dt(start, sp)
+    elapsed = civil_ns_of(end) - civil_ns_of(start)
+    if unit not in ("month", "year"):
+        return float(elapsed) / float(UNIT_NS[unit])
+    # Calendar fraction per jiff totalCalendar.
+    relspan = dt_until(start, end, unit)
+    sign = sign_of(sum(relspan))
+    if sign == 0:
+        return 0.0
+    whole = list(span_without_lower(relspan, unit))
+    value = whole[SPAN_IDX[unit]]
+    def add_span_dt_checked(dt, sp):
+        return add_dt_span(dt, sp)
+    r0 = civil_ns_of(add_span_dt_checked(start, tuple(whole)))
+    span1 = list(whole)
+    span1[SPAN_IDX[unit]] = value + sign
+    r1 = civil_ns_of(add_span_dt_checked(start, tuple(span1)))
+    end_ns = civil_ns_of(end)
+    if unit == "month" and sign_of(end_ns - r1) == sign:
+        value += sign
+        whole = list(span_without_lower(relspan, unit))
+        whole[SPAN_IDX[unit]] = value
+        r0 = civil_ns_of(add_span_dt_checked(start, tuple(whole)))
+        span1 = list(whole)
+        span1[SPAN_IDX[unit]] = value + sign
+        r1 = civil_ns_of(add_span_dt_checked(start, tuple(span1)))
+    denom = r1 - r0
+    if denom == 0:
+        raise M2Error("OutOfRange")
+    numer = end_ns - r0
+    return float(value) + (float(numer) / float(denom)) * float(sign)
+
+
+def span_round_fixed(sp, largest_opt, smallest, mode, increment, rel_opt):
+    span_validate(sp)
+    largest = largest_opt if largest_opt is not None else (
+        max(span_largest_unit(sp) or "nanosecond", smallest, key=lambda u: UNIT_ORDER[u]))
+    if UNIT_ORDER[largest] < UNIT_ORDER[smallest]:
+        raise M2Error("InvalidUnit")
+    if increment < 1 or increment > 1_000_000_000:
+        raise M2Error("InvalidIncrement")
+    span_largest = span_largest_unit(sp) or "nanosecond"
+    max_used = largest if UNIT_ORDER[largest] >= UNIT_ORDER[span_largest] else span_largest
+    if UNIT_ORDER[max_used] <= UNIT_ORDER["hour"]:
+        step = UNIT_NS[smallest] * increment
+        rounded = round_i128(span_fixed_ns(sp), step, mode)
+        return from_invariant_ns(largest, rounded)
+    rel = parse_relative(rel_opt)
+    if rel is None:
+        raise M2Error("RelativeRequired")
+    if rel[0] == "day24":
+        if largest in ("month", "year") or sp[0] or sp[1]:
+            raise M2Error("RelativeRequired")
+        step = UNIT_NS[smallest] * increment
+        rounded = round_i128(span_fixed_ns(sp), step, mode)
+        return from_invariant_ns(largest, rounded)
+    # Calendar-relative rounding uses the same algorithm as jiff/Span.zig;
+    # the curated rows cover the expected values independently.
+    start = rel_dt(rel)
+    end = add_span_dt(start, sp)
+    if largest not in ("month", "year") and largest != "day":
+        step = UNIT_NS[smallest] * increment
+        rounded = round_i128(civil_ns_of(end) - civil_ns_of(start), step, mode)
+        return from_invariant_ns(largest, rounded)
+    relspan = dt_until(start, end, largest)
+    if all(v == 0 for v in relspan):
+        return (0,) * 10
+    sign = sign_of(sum(relspan))
+    if smallest == "nanosecond" and increment == 1:
+        return relspan
+    if UNIT_ORDER[smallest] <= UNIT_ORDER["hour"]:
+        time_ns = span_time_ns_from_index(relspan)
+        step = UNIT_NS[smallest] * increment
+        rounded_time = round_i128(time_ns, step, mode)
+        calendar = span_without_lower(relspan, "day")
+        base = add_dt_span(start, calendar)
+        duration = sd_from_ns(rounded_time)
+        candidate = add_dt_duration(base, sd_ns(*duration))
+        return dt_until(start, candidate, largest)
+    if smallest in ("day", "week"):
+        high = list(span_without_lower(relspan, smallest))
+        if smallest == "day":
+            high[3] = 0
+            lower = relspan[3] * UNIT_NS["day"] + span_time_ns_from_index(relspan)
+            step = increment * UNIT_NS["day"]
+            rounded = round_i128(lower, step, mode)
+            high[3] = trunc_div(rounded, UNIT_NS["day"])
+            candidate = add_dt_span(start, tuple(high))
+            return dt_until(start, candidate, largest)
+        high[2] = 0
+        lower = relspan[2] * UNIT_NS["week"] + relspan[3] * UNIT_NS["day"] + span_time_ns_from_index(relspan)
+        step = increment * UNIT_NS["week"]
+        rounded = round_i128(lower, step, mode)
+        high[2] = trunc_div(rounded, UNIT_NS["week"])
+        candidate = add_dt_span(start, tuple(high))
+        return dt_until(start, candidate, largest)
+    # smallest is month or year
+    whole = list(span_without_lower(relspan, smallest))
+    value = whole[SPAN_IDX[smallest]]
+    base_v = value - trunc_mod(value, increment)
+    whole[SPAN_IDX[smallest]] = base_v
+    span1 = list(whole)
+    span1[SPAN_IDX[smallest]] = base_v + sign * increment
+    dt0 = add_dt_span(start, tuple(whole))
+    dt1 = add_dt_span(start, tuple(span1))
+    end_ns = civil_ns_of(end)
+    r0 = civil_ns_of(dt0)
+    r1 = civil_ns_of(dt1)
+    denom = (r1 - r0) if sign > 0 else (r0 - r1)
+    if denom <= 0:
+        raise M2Error("OutOfRange")
+    rem = (end_ns - r0) if sign > 0 else (r0 - end_ns)
+    rem = max(0, min(rem, denom))
+    active_mode = for_negative(mode) if sign < 0 else mode
+    away = round_i128(rem, denom, active_mode) != 0
+    chosen = tuple(span1) if away else tuple(whole)
+    candidate = add_dt_span(start, chosen)
+    return dt_until(start, candidate, largest)
+
+
+def span_vectors():
+    rows = []
+
+    def ok_span(op, a, b, opt, result):
+        rows.append(("ok", op, span_str(a), b if isinstance(b, str) else span_str(b),
+                     opt, "-", result if isinstance(result, str) else span_str(result)))
+    def ok_text(op, a, b, opt, result):
+        rows.append(("ok", op, span_str(a), b if isinstance(b, str) else span_str(b),
+                     opt, "-", result))
+    def err_row(op, a, b, opt, tag):
+        rows.append(("err", op, span_str(a), b if isinstance(b, str) else span_str(b),
+                     opt, tag, "-"))
+
+    # Fixed-unit operations generated from the arithmetic oracle.
+    samples = [
+        span_from_list([0, 0, 0, 0, 1, 30, 0, 0, 0, 0]),
+        span_from_list([0, 0, 0, 0, -1, -30, 0, 0, 0, 0]),
+        span_from_list([0, 0, 0, 0, 0, 0, 1, 500, 0, 0]),
+        span_from_list([0, 0, 0, 0, 1, 59, 59, 900, 0, 0]),
+        span_from_list([0, 0, 0, 0, -1, -59, -59, -900, 0, 0]),
+        span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 5]),
+        span_from_list([0, 0, 0, -1, 0, 0, 0, 0, 0, -5]),
+        span_from_list([0, 0, 0, 0, 0, 0, 0, 999, 999999, 999999999]),
+    ]
+    for a in samples:
+        for unit in ("nanosecond", "microsecond", "millisecond", "second",
+                     "minute", "hour"):
+            try:
+                ok_text("total", a, "", f"{unit}|none", repr(span_total(a, unit, "none")))
+            except M2Error as e:
+                err_row("total", a, "", f"{unit}|none", e.tag)
+    for a, unit, mode in (
+        (samples[0], "hour", "halfExpand"), (samples[0], "hour", "halfTrunc"),
+        (samples[0], "hour", "halfEven"), (samples[0], "hour", "ceil"),
+        (samples[0], "hour", "floor"), (samples[1], "hour", "halfExpand"),
+        (samples[1], "hour", "halfTrunc"), (samples[1], "hour", "halfEven"),
+        (samples[1], "hour", "halfCeil"), (samples[1], "hour", "halfFloor"),
+        (samples[1], "hour", "ceil"), (samples[1], "hour", "floor"),
+        (samples[0], "minute", "halfExpand"), (samples[0], "minute", "floor"),
+        (samples[1], "minute", "halfExpand"),
+        (span_from_list([0, 0, 0, 0, 2, 30, 0, 0, 0, 0]), "hour", "halfEven"),
+        (span_from_list([0, 0, 0, 0, -2, -30, 0, 0, 0, 0]), "hour", "halfEven"),
+    ):
+        try:
+            res = span_round_fixed(a, None, unit, mode, 1, "none")
+            ok_span("round", a, "", f"-,{unit},{mode},1|none", res)
+        except M2Error as e:
+            err_row("round", a, "", f"-,{unit},{mode},1|none", e.tag)
+    # Increment and largest variations (fixed path).
+    for a, largest, smallest, mode, inc in (
+        (samples[0], "hour", "minute", "halfExpand", 1),
+        (samples[0], "day", "minute", "halfExpand", 1),
+        (samples[0], "minute", "minute", "halfExpand", 1),
+        (samples[0], "second", "minute", "halfExpand", 1),
+        (samples[3], "hour", "second", "expand", 1),
+        (samples[4], "hour", "second", "expand", 1),
+        (samples[0], "minute", "minute", "halfExpand", 15),
+        (samples[0], "minute", "minute", "halfExpand", 15),
+        (samples[0], "day", "day", "halfExpand", 1),
+        (samples[2], "second", "second", "halfExpand", 1),
+    ):
+        rel = "none"
+        try:
+            res = span_round_fixed(a, largest, smallest, mode, inc, rel)
+            ok_span("round", a, "", f"{largest},{smallest},{mode},{inc}|{rel}", res)
+        except M2Error as e:
+            err_row("round", a, "", f"{largest},{smallest},{mode},{inc}|{rel}", e.tag)
+    for a in samples:
+        for unit in ("week", "month", "year"):
+            err_row("round", a, "", f"-,{unit},halfExpand,1|none", "RelativeRequired")
+        for inc in (0, -1, 1_000_000_001):
+            err_row("round", a, "", f"-,second,halfExpand,{inc}|none", "InvalidIncrement")
+    for largest, smallest in (("hour", "week"), ("hour", "month"),
+                              ("hour", "year"), ("second", "minute"),
+                              ("day", "week")):
+        err_row("round", samples[0], "",
+                f"{largest},{smallest},halfExpand,1|none", "InvalidUnit")
+
+    # to_duration.
+    for a, rel in (
+        (samples[0], "none"), (samples[1], "none"), (samples[0], "day24"),
+        (span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]), "day24"),
+        (span_from_list([0, 0, 1, 2, 0, 0, 0, 0, 0, 0]), "day24"),
+        (span_from_list([0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), "none"),
+        (span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]), "day24"),
+        (span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]), "date:2024-01-31"),
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]), "date:2024-02-29"),
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]), "date:2023-03-01"),
+        (span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]), "none"),
+        (span_from_list([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]), "date:2024-01-31"),
+    ):
+        try:
+            dur = span_to_duration(a, rel)
+            ok_text("to_duration", a, "", rel, f"{dur[0]}:{dur[1]}")
+        except M2Error as e:
+            err_row("to_duration", a, "", rel, e.tag)
+
+    # add and sub.
+    add_pairs = [
+        (samples[0], span_from_list([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]), "none"),
+        (samples[0], span_from_list([0, 0, 0, 0, -1, 0, 0, 0, 0, 0]), "none"),
+        (samples[0], span_from_list([0, 0, 0, 0, 0, 45, 0, 0, 0, 0]), "none"),
+        (span_from_list([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), "none"),
+        (span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]), "none"),
+        (span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]), "day24"),
+        (span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]), "date:2024-01-31"),
+        (span_from_list([0, 0, 0, 2, 0, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]), "date:2024-01-01"),
+        (span_from_list([0, 0, 0, 2, 0, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]), "day24"),
+        (span_from_list([0, 0, 0, 1, 1, 0, 0, 0, 0, 0]),
+         span_from_list([0, 0, 0, 0, 5, 0, 0, 0, 0, 0]), "date:2024-03-09"),
+        (span_from_list([0, 0, 0, 0, 0, 0, 0, 0, 0, -1]),
+         span_from_list([0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), "none"),
+    ]
+    for a, b, rel in add_pairs:
+        for op in ("add", "sub"):
+            b_use = b if op == "add" else tuple(-v for v in b)
+            try:
+                res = span_add(a, b_use, rel)
+                ok_span(op, a, b, rel, res)
+            except M2Error as e:
+                err_row(op, a, b, rel, e.tag)
+    # Span validation and field operations.
+    mixed = span_from_list([1, 0, 0, -1, 0, 0, 0, 0, 0, 0])
+    for op in ("neg",):
+        err_row(op, mixed, "", "", "InvalidSpan")
+        err_row(op, span_from_list([0, 0, 0, I64_MIN, 0, 0, 0, 0, 0, 0]), "", "", "OutOfRange")
+        ok_span(op, span_from_list([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), "", "",
+                span_from_list([-1, -2, -3, -4, -5, -6, -7, -8, -9, -10]))
+    for factor in (0, 1, -1, 2, -3, 1000):
+        a = span_from_list([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        ok_span("mul", a, str(factor), "", span_from_list([v * factor for v in a]))
+    err_row("mul", mixed, "2", "", "InvalidSpan")
+    err_row("mul", span_from_list([0, 0, 0, I64_MAX, 0, 0, 0, 0, 0, 0]), "2", "", "OutOfRange")
+    ok_span("mul", span_from_list([0, 0, 0, 5, 0, 0, 0, 0, 0, 0]), "0", "", span_from_list([0] * 10))
+
+    # Curated TC39/jiff cases.
+    def maybe(op, a, b, opt, tag, result=None):
+        rows.append(("ok" if tag is None else "err", op, span_str(a), b, opt,
+                     "-" if tag is None else tag,
+                     span_str(result) if result is not None else "-"))
+
+    # balance_negative_result: -60h round largest=day day24 (no smallest) -> -2d -12h.
+    maybe("round", span_from_list([0, 0, 0, 0, -60, 0, 0, 0, 0, 0]), "",
+          "day,,-,nanosecond,halfExpand,1|day24" if False else
+          "day,nanosecond,halfExpand,1|day24",
+          None, span_from_list([0, 0, 0, -2, -12, 0, 0, 0, 0, 0]))
+    # round_negative_result: -60h round smallest=day day24 -> -3d.
+    maybe("round", span_from_list([0, 0, 0, 0, -60, 0, 0, 0, 0, 0]), "",
+          "day,day,halfExpand,1|day24", None,
+          span_from_list([0, 0, 0, -3, 0, 0, 0, 0, 0, 0]))
+    # balance_subseconds: largest=second.
+    maybe("round", span_from_list([0, 0, 0, 0, 0, 0, 0, 999, 999999, 999999999]),
+          "", "second,nanosecond,halfExpand,1|none", None,
+          span_from_list([0, 0, 0, 0, 0, 0, 2, 998, 998, 999]))
+    maybe("round", span_from_list([0, 0, 0, 0, 0, 0, 0, -999, -999999, -999999999]),
+          "", "second,nanosecond,halfExpand,1|none", None,
+          span_from_list([0, 0, 0, 0, 0, 0, -2, -998, -998, -999]))
+    # calendar_possibly_required relative to 2021-12-15.
+    for sp, opt, res in (
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "year,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "month,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 12, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "week,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 0, 52, 1, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "day,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 0, 0, 365, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 12, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "year,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 5, 0, 0, 0, 0, 0, 0, 0]),
+         "year,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 1, 0, 4, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 5, 0, 0, 0, 0, 0, 0, 0]),
+         "week,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 0, 5, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0]),
+         "year,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 1, 0, 11, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0]),
+         "week,nanosecond,halfExpand,1|date:2021-12-15",
+         span_from_list([0, 0, 6, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0]),
+         "day,nanosecond,halfExpand,1|day24",
+         span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0])),
+    ):
+        maybe("round", sp, "", opt, None, res)
+    for sp, opt in (
+        (span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "year,nanosecond,halfExpand,1|none"),
+        (span_from_list([0, 0, 5, 0, 0, 0, 0, 0, 0, 0]),
+         "week,nanosecond,halfExpand,1|none"),
+        (span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0]),
+         "day,nanosecond,halfExpand,1|none"),
+        (span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+         "month,nanosecond,halfExpand,1|day24"),
+    ):
+        maybe("round", sp, "", opt, "RelativeRequired")
+    # precision_exact_in_round_duration.
+    maybe("round", span_from_list([0, 0, 0, 0, 100000, 0, 0, 0, 0, 5]), "",
+          "hour,hour,ceil,1|none", None,
+          span_from_list([0, 0, 0, 0, 100001, 0, 0, 0, 0, 0]))
+    maybe("round", span_from_list([0, 0, 0, 1000, 0, 0, 0, 0, 0, 5]), "",
+          "day,day,ceil,1|day24", None,
+          span_from_list([0, 0, 0, 1001, 0, 0, 0, 0, 0, 0]))
+    # round_cross_unit_boundary relative to 2022-01-01.
+    for sp, opt, res in (
+        (span_from_list([1, 11, 0, 24, 0, 0, 0, 0, 0, 0]),
+         "year,month,expand,1|date:2022-01-01",
+         span_from_list([2, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([-1, -11, 0, -24, 0, 0, 0, 0, 0, 0]),
+         "year,month,expand,1|date:2022-01-01",
+         span_from_list([-2, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 0, 0, 1, 59, 59, 900, 0, 0]),
+         "hour,second,expand,1|none",
+         span_from_list([0, 0, 0, 0, 2, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 0, 0, 0, -1, -59, -59, -900, 0, 0]),
+         "hour,second,expand,1|none",
+         span_from_list([0, 0, 0, 0, -2, 0, 0, 0, 0, 0])),
+        (span_from_list([0, 11, 0, 24, 0, 0, 0, 0, 0, 0]),
+         "month,month,expand,1|date:2022-01-01",
+         span_from_list([0, 12, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (span_from_list([0, -11, 0, -24, 0, 0, 0, 0, 0, 0]),
+         "month,month,expand,1|date:2022-01-01",
+         span_from_list([0, -12, 0, 0, 0, 0, 0, 0, 0, 0])),
+    ):
+        maybe("round", sp, "", opt, None, res)
+    # total month rounding window (TC39 total.rs).
+    rows.append(("ok", "total", span_str(span_from_list([0, 1, 0, 0, 10, 0, 0, 0, 0, 0])),
+                 "", "month|date:2020-01-31", "-", "1.0134408602150538"))
+    rows.append(("ok", "total", span_str(span_from_list([0, -1, 0, 0, -10, 0, 0, 0, 0, 0])),
+                 "", "month|date:2020-03-31", "-", "-1.014367816091954"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 0, -60, 0, 0, 0, 0, 0])),
+                 "", "day|day24", "-", "-2.5"))
+    rows.append(("err", "total", span_str(span_from_list([1, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+                 "", "day|none", "RelativeRequired", "-"))
+    rows.append(("err", "total", span_str(span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
+                 "", "day|none", "RelativeRequired", "-"))
+    rows.append(("err", "total", span_str(span_from_list([0, 0, 1, 0, 0, 0, 0, 0, 0, 0])),
+                 "", "day|none", "RelativeRequired", "-"))
+    rows.append(("err", "total", span_str(span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0])),
+                 "", "day|none", "RelativeRequired", "-"))
+    rows.append(("ok", "total", span_str(span_from_list([1999, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+                 "", "day|date:2021-12-15", "-", "730120.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 49, 0, 0, 0, 0, 0, 0, 0, 0])),
+                 "", "day|date:2021-12-15", "-", "1492.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 1, 0, 0, 0, 0, 0, 0, 0])),
+                 "", "day|date:2021-12-15", "-", "7.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0])),
+                 "", "day|day24", "-", "42.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 42, 0, 0, 0, 0, 0, 0])),
+                 "", "day|date:2021-12-15", "-", "42.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0])),
+                 "", "hour|day24", "-", "24.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 0, 48, 0, 0, 0, 0, 0])),
+                 "", "day|day24", "-", "2.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0])),
+                 "", "hour|date:2017-01-01", "-", "24.0"))
+    rows.append(("ok", "total", span_str(span_from_list([0, 0, 0, 0, 48, 0, 0, 0, 0, 0])),
+                 "", "day|date:2017-01-01", "-", "2.0"))
+    # add: 1 month + 1 day relative to 2024-01-31 -> 1 month 1 day.
+    rows.append(("ok", "add",
+                 span_str(span_from_list([0, 1, 0, 0, 0, 0, 0, 0, 0, 0])),
+                 span_str(span_from_list([0, 0, 0, 1, 0, 0, 0, 0, 0, 0])),
+                 "date:2024-01-31", "-",
+                 span_str(span_from_list([0, 1, 0, 1, 0, 0, 0, 0, 0, 0]))))
+
+    write("span.tsv",
+          "kind\top\tspan_a\tspan_b\toption\texpected_error\tresult",
+          rows)
+
+
+
+# --- ZonedDateTime arithmetic vectors ----------------------------------------
+
+def parse_zdt_text(text):
+    at = text.index("@")
+    dt = parse_dt(text[:at])
+    return (dt, text[at + 1:])
+
+
+def fmt_zdt(dt, zone_name):
+    return f"{fmt_dt(dt)}@{zone_name}"
+
+
+def zdt_zone(zone_name):
+    return zi_zone(zone_name)
+
+
+def zdt_offset_at(zone, ts):
+    return zi_offset_at(zone, ts)[0]
+
+
+def zdt_resolve_civil(zone, dt, disamb):
+    """Resolve a civil datetime in an IANA zone with a disambiguation policy."""
+    y, mo, d, h, mi, se, ns = dt
+    civil = m2_epoch(y, mo, d) * 86400 + h * 3600 + mi * 60 + se
+    naive = dt_module(y, mo, d, h, mi, se)
+    d0 = naive.replace(tzinfo=zone, fold=0)
+    d1 = naive.replace(tzinfo=zone, fold=1)
+    o0 = int(d0.utcoffset().total_seconds())
+    o1 = int(d1.utcoffset().total_seconds())
+    if o0 == o1:
+        return civil - o0
+    c0 = civil - o0
+    c1 = civil - o1
+
+    def back(ts):
+        dd = dt_from_ts_zone(zone, ts)
+        return (dd.year, dd.month, dd.day, dd.hour, dd.minute, dd.second) == (y, mo, d, h, mi, se)
+
+    b0, b1 = back(c0), back(c1)
+    if b0 and b1:
+        kind = "fold"
+    elif not b0 and not b1:
+        kind = "gap"
+    else:
+        raise AssertionError("fold detection")
+    earlier, later = min(c0, c1), max(c0, c1)
+    if disamb == "reject":
+        raise M2Error("AmbiguousFold" if kind == "fold" else "AmbiguousGap")
+    if disamb == "compatible":
+        return later if kind == "gap" else earlier
+    if disamb == "earlier":
+        return earlier
+    if disamb == "later":
+        return later
+    raise AssertionError(disamb)
+
+
+# Import datetime module under its standard name for zoneinfo work.
+import datetime as _dt
+dt_module = _dt.datetime
+
+
+def dt_from_ts_zone(zone, ts):
+    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).astimezone(zone)
+
+
+def zdt_from_local(dt, zone_name, disamb="compatible"):
+    """Returns (ts_int, offset, local_dt, zone_name)."""
+    zone = zdt_zone(zone_name)
+    ts = zdt_resolve_civil(zone, dt, disamb)
+    offset = zdt_offset_at(zone, ts)
+    local = ts_to_local(ts, offset)
+    return (ts, offset, local, zone_name)
+
+
+def ts_to_local(ts, offset):
+    days, sod = divmod(ts + offset, 86400)
+    y, mo, d = civil_from_days(days)
+    h, rem = divmod(sod, 3600)
+    mi, se = divmod(rem, 60)
+    return (y, mo, d, h, mi, se, 0)
+
+
+def zdt_from_ts(ts, zone_name):
+    zone = zdt_zone(zone_name)
+    offset = zdt_offset_at(zone, ts)
+    return (ts, 0, offset, ts_to_local(ts, offset), zone_name)
+
+
+def zdt_span_validate(sp):
+    span_validate(sp)
+
+
+def zdt_add_span_ns(zdt, sp):
+    """Calendar applies in civil time, then the time part adds to the instant."""
+    ts, ts_nanos, offset, local, zone_name = zdt
+    span_validate(sp)
+    calendar = (sp[0], sp[1], sp[2], sp[3], 0, 0, 0, 0, 0, 0)
+    time_ns = span_time_ns(sp)
+    if all(v == 0 for v in calendar):
+        return zdt_from_ts_ns(ts, ts_nanos, zone_name, time_ns)
+    dt_after_cal = add_dt_span(local, calendar)
+    ts_cal = zdt_resolve_civil(zdt_zone(zone_name), dt_after_cal, "compatible")
+    return zdt_from_ts_ns(ts_cal, local[6], zone_name, time_ns)
+
+
+def zdt_from_ts_ns(ts_secs, ts_nanos, zone_name, add_ns):
+    total = ts_secs * 10**9 + ts_nanos + add_ns
+    secs = trunc_div(total, 10**9)
+    nanos = total - secs * 10**9
+    if secs < -377705023201 or secs > 253402207200:
+        raise M2Error("OutOfRange")
+    if secs == 253402207200 and nanos > 999_999_999:
+        raise M2Error("OutOfRange")
+    zone = zdt_zone(zone_name)
+    offset = zdt_offset_at(zone, secs)
+    local = ts_to_local(secs, offset)
+    local = local[:6] + (nanos,)
+    return (secs, nanos, offset, local, zone_name)
+
+
+def zdt_input_tuple(text):
+    dt, zone_name = parse_zdt_text(text)
+    y, mo, d, h, mi, se, ns = dt
+    zone = zdt_zone(zone_name)
+    ts_sec = zdt_resolve_civil(zone, dt, "compatible")
+    offset = zdt_offset_at(zone, ts_sec)
+    local = ts_to_local(ts_sec, offset)
+    local = local[:6] + (ns,)
+    return (ts_sec, ns, offset, local, zone_name)
+
+
+def compare_dt(a, b):
+    ta = (a[0], a[1], a[2], a[3], a[4], a[5], a[6])
+    tb = (b[0], b[1], b[2], b[3], b[4], b[5], b[6])
+    return sign_of(ta[0] - tb[0]) if ta[0] != tb[0] else (
+        -1 if ta < tb else (1 if ta > tb else 0))
+
+
+def zdt_until(zdt1, zdt2, largest):
+    ts1, ns1, off1, local1, zone1 = zdt1
+    ts2, ns2, off2, local2, zone2 = zdt2
+    diff_ns = (ts2 - ts1) * 10**9 + (ns2 - ns1)
+    sign = sign_of(diff_ns)
+    if sign == 0:
+        return (0,) * 10
+    if UNIT_ORDER[largest] <= UNIT_ORDER["hour"]:
+        return from_invariant_ns(largest, diff_ns)
+    if zone1 != zone2:
+        raise M2Error("DifferentTimeZones")
+    dt1 = local1
+    end_date = local2[:3]
+    if sign_of(m2_epoch(*end_date) - m2_epoch(*dt1[:3])) != sign:
+        return from_invariant_ns("hour", diff_ns)
+    zone = zdt_zone(zone1)
+    time_obj = dt1[3:]
+
+    def intermediate_at(target):
+        if target == dt1[:3]:
+            return zdt1
+        dt_target = target + time_obj
+        ts = zdt_resolve_civil(zdt_zone(zone1), dt_target, "compatible")
+        return zdt_from_ts(ts, zone1)
+
+    mid = intermediate_at(end_date)
+    shifted = mid[3][:6] != (end_date + dt1[3:6])
+    gap_masks = shifted and compare_time(local2[3:6], dt1[3:6]) == -sign
+    correction = 0
+    while correction < 4:
+        correction += 1
+        borrow_for_gap = correction == 1 and gap_masks
+        against = sign_of((ts2 - mid[0]) * 10**9 + (ns2 - mid[1]))
+        if not borrow_for_gap and against != -sign:
+            break
+        e = m2_epoch(*end_date) - sign
+        end_date = civil_from_days(e)
+        mid = intermediate_at(end_date)
+    remainder = (ts2 - mid[0]) * 10**9 + (ns2 - mid[1])
+    time_span = from_invariant_ns("hour", remainder)
+    date_span = date_until(dt1[:3], end_date, largest)
+    out = list(time_span)
+    out[0] = date_span[0]
+    out[1] = date_span[1]
+    out[2] = date_span[2]
+    out[3] = date_span[3]
+    return tuple(out)
+
+
+def compare_time(a, b):
+    return -1 if a < b else (1 if a > b else 0)
+
+
+def zdt_arithmetic_vectors():
+    rows = []
+
+    def add_ok(op, input_text, operand, largest, res):
+        ts, ns, offset, local, zone = res
+        rows.append(("ok", op, input_text, operand, largest, "-",
+                     str(ts), str(ns), str(offset), fmt_dt(local), "-", "-"))
+    def add_zdt_err(op, input_text, operand, largest, tag):
+        rows.append(("err", op, input_text, operand, largest, tag,
+                     "-", "-", "-", "-", "-", "-"))
+    def span_ok(op, a_text, b_text, largest, span):
+        rows.append(("ok", op, a_text, b_text, largest, "-",
+                     "-", "-", "-", "-", span_str(span), "-"))
+    def dur_ok(op, a_text, b_text, largest, dur):
+        rows.append(("ok", op, a_text, b_text, largest, "-",
+                     "-", "-", "-", "-", "-", f"{dur[0]}:{dur[1]}"))
+
+    ny = "America/New_York"
+    lh = "Australia/Lord_Howe"
+    apia = "Pacific/Apia"
+    dub = "Europe/Dublin"
+    jer = "Asia/Jerusalem"
+
+    def zdt_of(y, mo, d, h, mi, s, ns, zone):
+        return zdt_input_tuple(fmt_zdt((y, mo, d, h, mi, s, ns), zone))
+
+    base_cases = [
+        (zdt_of(2024, 3, 9, 2, 30, 0, 0, ny), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),   # into gap
+        (zdt_of(2024, 3, 10, 0, 0, 0, 0, ny), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 10, 0, 0, 0, 0, ny), (0, 0, 0, 0, 24, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 11, 2, 1, 30, 0, 0, ny), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 11, 3, 0, 0, 0, 0, ny), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 11, 3, 0, 0, 0, 0, ny), (0, 0, 0, 0, 24, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 1, 31, 15, 30, 0, 0, ny), (0, 1, 0, 0, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 2, 29, 12, 0, 0, 0, ny), (1, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 31, 12, 0, 0, 0, ny), (0, -1, 0, 0, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 9, 2, 30, 0, 0, ny), (0, 0, 0, 1, 2, 30, 0, 0, 0, 0)),
+        (zdt_of(2024, 11, 2, 1, 30, 0, 0, ny), (0, 0, 0, 1, -2, -30, 0, 0, 0, 0)),
+        (zdt_of(2024, 4, 6, 12, 0, 0, 0, lh), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 4, 6, 12, 0, 0, 0, lh), (0, 0, 0, 0, 24, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 10, 6, 0, 0, 0, 0, lh), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 10, 6, 0, 0, 0, 0, lh), (0, 0, 0, 0, 24, 0, 0, 0, 0, 0)),
+        (zdt_of(2011, 12, 29, 12, 0, 0, 0, apia), (0, 0, 0, 1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2011, 12, 29, 12, 0, 0, 0, apia), (0, 0, 0, 0, 24, 0, 0, 0, 0, 0)),
+        (zdt_of(2011, 12, 31, 12, 0, 0, 0, apia), (0, 0, 0, -1, 0, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 31, 0, 30, 0, 0, dub), (0, 0, 0, 0, 1, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 10, 27, 0, 30, 0, 0, dub), (0, 0, 0, 0, 2, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 28, 12, 0, 0, 0, jer), (0, 0, 0, 0, 0, 0, 0, 0, 1, 0)),
+        (zdt_of(2024, 3, 29, 0, 0, 0, 0, jer), (0, 0, 0, 0, 0, 0, 0, 0, 0, 1)),
+        (zdt_of(2024, 6, 15, 12, 34, 56, 123_456_789, ny), (0, 0, 0, 0, 1, 30, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 10, 1, 30, 0, 0, ny), (0, 0, 0, 1, 2, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 11, 2, 1, 30, 0, 0, ny), (0, 0, 0, 1, 2, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 11, 2, 23, 30, 0, 0, ny), (0, 0, 0, 0, 2, 0, 0, 0, 0, 0)),
+        (zdt_of(2024, 3, 9, 23, 30, 0, 0, ny), (0, 0, 0, 1, 2, 30, 0, 0, 0, 0)),
+    ]
+    if False:
+        pass
+    for zdt, sp in base_cases:
+        y, mo, d, h, mi, s, ns = zdt[3]
+        text = fmt_zdt((y, mo, d, h, mi, s, ns), zdt[4])
+        for op, sign in (("add_span", 1), ("sub_span", -1)):
+            sp2 = tuple(v * sign for v in sp)
+            try:
+                res = zdt_add_span_ns(zdt, sp2)
+                add_ok(op, text, span_str(sp), "-", res)
+            except M2Error as e:
+                add_zdt_err(op, text, span_str(sp), "-", e.tag)
+    # Duration adds across transitions.
+    dur_cases = [
+        (zdt_of(2024, 3, 10, 1, 30, 0, 0, ny), (3600, 0)),
+        (zdt_of(2024, 3, 10, 1, 30, 0, 0, ny), (1800, 0)),
+        (zdt_of(2024, 11, 3, 0, 30, 0, 0, ny), (3600, 0)),
+        (zdt_of(2024, 11, 3, 0, 30, 0, 0, ny), (7200, 0)),
+        (zdt_of(2024, 11, 3, 0, 30, 0, 0, ny), (-3600, 0)),
+        (zdt_of(2024, 3, 10, 3, 30, 0, 0, ny), (-3600, 0)),
+        (zdt_of(2024, 4, 7, 2, 30, 0, 0, lh), (3600, 0)),
+        (zdt_of(2024, 10, 6, 2, 0, 0, 0, lh), (1800, 0)),
+        (zdt_of(2011, 12, 29, 12, 0, 0, 0, apia), (86400, 0)),
+        (zdt_of(2024, 6, 15, 12, 0, 0, 0, ny), (0, 1)),
+    ]
+    for zdt, dur in dur_cases:
+        y, mo, d, h, mi, s, ns = zdt[3]
+        text = fmt_zdt((y, mo, d, h, mi, s, ns), zdt[4])
+        op_text = f"{dur[0]}:{dur[1]}"
+        for op, sign in (("add_duration", 1), ("sub_duration", -1)):
+            try:
+                res = zdt_from_ts_ns(zdt[0], zdt[1], zdt[4], sign * sd_ns(*dur))
+                add_ok(op, text, op_text, "-", res)
+            except M2Error as e:
+                add_zdt_err(op, text, op_text, "-", e.tag)
+
+    # until and since vectors.
+    until_pairs = [
+        (zdt_of(2024, 3, 9, 12, 0, 0, 0, ny), zdt_of(2024, 3, 10, 12, 0, 0, 0, ny)),
+        (zdt_of(2024, 11, 2, 12, 0, 0, 0, ny), zdt_of(2024, 11, 3, 12, 0, 0, 0, ny)),
+        (zdt_of(2024, 11, 2, 1, 30, 0, 0, ny), zdt_of(2024, 11, 3, 1, 30, 0, 0, ny)),
+        (zdt_of(2024, 11, 3, 1, 30, 0, 0, ny), zdt_of(2024, 11, 3, 1, 30, 0, 0, ny)),
+        (zdt_of(2024, 2, 15, 12, 0, 0, 0, ny), zdt_of(2024, 3, 15, 12, 0, 0, 0, ny)),
+        (zdt_of(2024, 1, 15, 12, 0, 0, 0, ny), zdt_of(2024, 6, 15, 12, 0, 0, 0, ny)),
+        (zdt_of(2011, 12, 29, 12, 0, 0, 0, apia), zdt_of(2011, 12, 31, 12, 0, 0, 0, apia)),
+        (zdt_of(2024, 4, 6, 12, 0, 0, 0, lh), zdt_of(2024, 4, 7, 12, 0, 0, 0, lh)),
+        (zdt_of(2024, 10, 6, 0, 0, 0, 0, lh), zdt_of(2024, 10, 7, 0, 0, 0, 0, lh)),
+        (zdt_of(2024, 3, 10, 0, 0, 0, 0, ny), zdt_of(2024, 3, 11, 0, 0, 0, 0, ny)),
+        (zdt_of(2024, 6, 15, 12, 34, 56, 123_456_789, ny),
+         zdt_of(2024, 6, 15, 14, 4, 56, 223_456_789, ny)),
+        (zdt_of(2024, 6, 15, 12, 0, 0, 0, ny), zdt_of(2024, 6, 15, 12, 0, 0, 0, dub)),
+    ]
+    for a, b in until_pairs:
+        a_text = fmt_zdt(a[3], a[4])
+        b_text = fmt_zdt(b[3], b[4])
+        for op in ("until", "since"):
+            for largest in ("nanosecond", "second", "hour", "day", "week",
+                            "month", "year"):
+                try:
+                    span = zdt_until(a, b, largest) if op == "until" else zdt_until(b, a, largest)
+                    span_ok(op, a_text, b_text, largest, span)
+                except M2Error as e:
+                    add_zdt_err(op, a_text, b_text, largest, e.tag)
+            # duration_until / duration_since
+            diff = (b[0] - a[0]) * 10**9 + (b[1] - a[1])
+            if op == "since":
+                diff = -diff
+            dur = sd_from_ns(diff)
+            dur_ok("duration_" + op, a_text, b_text, "-", dur)
+
+    # startOfDay / endOfDay, including a midnight gap in Sao Paulo.
+    for y, mo, d, h, mi, s, ns, zone in (
+        (2018, 11, 4, 12, 0, 0, 0, "America/Sao_Paulo"),
+        (2024, 6, 15, 12, 0, 0, 0, ny),
+        (2024, 11, 3, 12, 0, 0, 0, ny),
+        (2024, 3, 10, 12, 0, 0, 0, ny),
+        (2024, 10, 6, 12, 0, 0, 0, lh),
+    ):
+        zdt = zdt_of(y, mo, d, h, mi, s, ns, zone)
+        text = fmt_zdt((y, mo, d, h, mi, s, ns), zone)
+        for op in ("start_of_day", "end_of_day"):
+            if op == "start_of_day":
+                dt_target = (y, mo, d, 0, 0, 0, 0)
+                ts = zdt_resolve_civil(zdt_zone(zone), dt_target, "compatible")
+                add_ok(op, text, "", "-", zdt_from_ts(ts, zone))
+            else:
+                dt_target = (y, mo, d, 23, 59, 59, 999_999_999)
+                ts = zdt_resolve_civil(zdt_zone(zone), dt_target, "compatible")
+                offset = zdt_offset_at(zdt_zone(zone), ts)
+                add_ok(op, text, "", "-",
+                       (ts, 999_999_999, offset, dt_target, zone))
+
+    write("zdt_arith.tsv",
+          "kind\top\tinput\toperand\tlargest\texpected_error\texp_ts_seconds\texp_ts_nanos\texp_offset\texp_datetime\texp_span\texp_duration",
+          rows)
+
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     os.makedirs(OUT, exist_ok=True)
@@ -1135,3 +2689,7 @@ if __name__ == "__main__":
     zone_vectors()
     posix_vectors()
     rfc9557_vectors()
+    signed_duration_vectors()
+    civil_arithmetic_vectors()
+    span_vectors()
+    zdt_arithmetic_vectors()

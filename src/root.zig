@@ -35,4 +35,7 @@ test {
     _ = @import("fmt/rfc3339.zig");
     _ = @import("fmt/rfc9557.zig");
     _ = @import("ZonedDateTime.zig");
+    _ = @import("duration_conformance_test.zig");
+    _ = @import("civil_arith_conformance_test.zig");
+    _ = @import("zdt_conformance_test.zig");
 }
