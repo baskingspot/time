@@ -1,6 +1,7 @@
 //! Date and time in Zig: instants, civil dates, time zones, and spans.
 
 pub const civil = @import("civil.zig");
+pub const fmt = @import("fmt.zig");
 pub const Offset = @import("Offset.zig");
 pub const Timestamp = @import("Timestamp.zig");
 pub const tz = @import("tz.zig");
@@ -21,4 +22,6 @@ test {
     _ = @import("tz/ZoneInfo.zig");
     _ = @import("tz/TimeZone.zig");
     _ = @import("tz/Database.zig");
+    _ = @import("tz_conformance_test.zig");
+    _ = @import("fmt/rfc3339.zig");
 }
