@@ -321,11 +321,11 @@ For a chosen offset `o`, the candidate instant is
 before the transition; `after` is the offset in effect at and after the
 transition. Policies:
 
-| Case | compatible | earlier | later | reject |
-| --- | --- | --- | --- | --- |
-| unambiguous | the offset | same | same | same |
-| gap | `before` (civil time after the gap) | `after` (earlier instant) | `before` (later instant) | `error.AmbiguousGap` |
-| fold | `before` (earlier occurrence) | `before` (earlier instant) | `after` (later instant) | `error.AmbiguousFold` |
+| Case        | compatible                          | earlier                    | later                    | reject                |
+| ----------- | ----------------------------------- | -------------------------- | ------------------------ | --------------------- |
+| unambiguous | the offset                          | same                       | same                     | same                  |
+| gap         | `before` (civil time after the gap) | `after` (earlier instant)  | `before` (later instant) | `error.AmbiguousGap`  |
+| fold        | `before` (earlier occurrence)       | `before` (earlier instant) | `after` (later instant)  | `error.AmbiguousFold` |
 
 This is jiff's table (`crates/jiff/src/tz/ambiguous.rs:486-780`): on a gap
 `2024-03-10T02:30` in `America/New_York`, compatible resolves to
@@ -471,20 +471,20 @@ leap-second table and no TAI scale in milestone 1.
 
 Plain Zig error unions with named tags; no diagnostics struct in milestone 1.
 
-| Layer | Error set |
-| --- | --- |
-| civil constructors | `InvalidYear`, `InvalidMonth`, `InvalidDay`, `InvalidHour`, `InvalidMinute`, `InvalidSecond`, `InvalidNanosecond`, `InvalidWeek`, `InvalidWeekday` |
-| civil arithmetic / conversions | `OutOfRange` |
-| `Offset.init` | `InvalidOffset` |
-| `Timestamp.init` | `InvalidNanosecond`, `OutOfRange` |
-| `Timestamp.fromSeconds` / `fromMilliseconds` / `fromMicroseconds` / `fromNanoseconds` | `OutOfRange` |
-| `Timestamp.fromDateTime` | `OutOfRange` |
-| TZif parse | `InvalidTzif`, `UnsupportedTzifVersion`, `InvalidFooter`, `InvalidPosixTz` |
-| `fromPosix` | `InvalidPosixTz` |
-| `Database` | `ZoneNotFound`, `ZoneUnreadable`, plus TZif/Posix parse errors and `OutOfMemory` |
-| `AmbiguousTimestamp.resolve` / `toTimestamp` | `AmbiguousGap`, `AmbiguousFold`, `OutOfRange` |
-| RFC 3339 parse | `InvalidFormat`, `InvalidDate`, `InvalidTime`, `InvalidFraction`, `InvalidOffset`, `OutOfRange` |
-| RFC 3339 print | `NoSpaceLeft`, `OutOfRange` |
+| Layer                                                                                 | Error set                                                                                                                                          |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| civil constructors                                                                    | `InvalidYear`, `InvalidMonth`, `InvalidDay`, `InvalidHour`, `InvalidMinute`, `InvalidSecond`, `InvalidNanosecond`, `InvalidWeek`, `InvalidWeekday` |
+| civil arithmetic / conversions                                                        | `OutOfRange`                                                                                                                                       |
+| `Offset.init`                                                                         | `InvalidOffset`                                                                                                                                    |
+| `Timestamp.init`                                                                      | `InvalidNanosecond`, `OutOfRange`                                                                                                                  |
+| `Timestamp.fromSeconds` / `fromMilliseconds` / `fromMicroseconds` / `fromNanoseconds` | `OutOfRange`                                                                                                                                       |
+| `Timestamp.fromDateTime`                                                              | `OutOfRange`                                                                                                                                       |
+| TZif parse                                                                            | `InvalidTzif`, `UnsupportedTzifVersion`, `InvalidFooter`, `InvalidPosixTz`                                                                         |
+| `fromPosix`                                                                           | `InvalidPosixTz`                                                                                                                                   |
+| `Database`                                                                            | `ZoneNotFound`, `ZoneUnreadable`, plus TZif/Posix parse errors and `OutOfMemory`                                                                   |
+| `AmbiguousTimestamp.resolve` / `toTimestamp`                                          | `AmbiguousGap`, `AmbiguousFold`, `OutOfRange`                                                                                                      |
+| RFC 3339 parse                                                                        | `InvalidFormat`, `InvalidDate`, `InvalidTime`, `InvalidFraction`, `InvalidOffset`, `OutOfRange`                                                    |
+| RFC 3339 print                                                                        | `NoSpaceLeft`, `OutOfRange`                                                                                                                        |
 
 Every allocating constructor can also return `error.OutOfMemory`.
 

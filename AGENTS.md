@@ -4,11 +4,11 @@ Working notes for AI coding agents in baskingspot/time.
 
 ## What this is
 
-Date and time in Zig: instants, civil dates, time zones, and spans. It is incubating: unstable, with no promises about its API.
+Date and time in Zig: instants, civil dates, time zones, and spans. v0.1.0 is the first tag; the public API follows semver.
 
 ## Environment
 
-Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig, `ziglint`, and the base tools. Nothing comes from the system PATH. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just test`, `just lint`, `just ci`. Run `just fmt` before you commit.
+Use Zig 0.17.1 or later in the 0.17 series. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig, `ziglint`, the base tools, and the docs site tools. Nothing comes from the system PATH. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just test`, `just lint`, `just ci`. Run `just fmt` before you commit.
 
 `build.zig.zon`'s `minimum_zig_version` names the release line, and the flake follows it with `zig.fromBuildZon`. A repo that must also build on the previous release imports that version too, gives it its own shell, and runs the suite there. Say which versions this repo supports here, in this paragraph, so there is one place to look.
 
@@ -20,7 +20,6 @@ Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/
 - A dependency a user does not need is lazy. Call `b.dependencyLazy`, and put every use that needs a value inside `if (dep) |d| { ... }`. The first configure pass returns null, and the build runner fetches the package after it. An unwrap outside that block panics, and it reads as a broken build script. A warm `zig-pkg` hides this, so check with `rm -rf zig-pkg .zig-cache && zig build test`.
 - A change to a hot path brings its benchmark rows. Run `just bench --count=5 --filter=NAME` before and after, and put both in the commit's report. New code that runs once per line, per byte, or per event gets a row in the `*_bench.zig` file beside it, registered in `src/bench.zig`. `just bench-smoke` runs every row in CI and measures nothing.
 - This repo's GitHub settings come from `baskingspot/.github`, with `just settings`. Do not change them by hand.
-- To graduate the project, follow the `baskingspot-new-repo` skill: logos, a real README, and the audit passing.
 
 ## Changelog
 

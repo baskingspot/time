@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 604 204">
+<!--! Lockup, 10 svg units per grid unit. The tile is 160 square. The baseline runs along its bottom edge, the ascender (160) along its top edge, and the x-height (100) along the top of the disc. The name starts 60 after the tile. Lettering: Hanken Grotesk 600, re-cut: ascenders at 1.6 x-heights, a flat-topped t, square tittles, hand spacing.-->
+  <path fill="#58616c" d="M0 0h160v160H0z"/>
+  <circle cx="50" cy="110" r="50" fill="#d4412b"/>
+  <path fill="#f4f1ec" d="M268 162c5 0 11-1 16-3v-17c-4 1-8 1-10 1-9 0-12-6-12-17V78h22V60h-22V19h-23v41h-19v18h19v54c0 7 1 13 4 17 5 9 14 13 25 13m34-2h22V60h-22Zm0-119h22V19h-22Zm47 119h22v-52c0-20 8-30 21-30 11 0 18 8 18 24v58h22v-52q0-30 21-30c12 0 18 9 18 25v57h22V98c0-7-1-14-3-20-5-12-15-20-32-20-12 0-22 5-30 16-6-11-17-16-29-16-10 0-21 4-28 16V60h-22Zm211 2c17 0 28-5 41-16l-13-15c-7 7-17 11-28 11-15 0-25-9-26-25h69c1-3 1-7 1-9 0-27-15-50-46-50-33 0-47 26-47 53s15 51 49 51m22-61h-49c1-13 10-24 25-24 16 0 25 11 24 24"/>
+</svg>

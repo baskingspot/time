@@ -157,6 +157,16 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
+    // The guide's examples in docs/examples/root.zig run with the suite.
+    const examples_mod = b.createModule(.{
+        .root_source_file = b.path("docs/examples/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "time", .module = mod }},
+    });
+    const examples_tests = b.addTest(.{ .root_module = examples_mod, .test_runner = test_runner });
+    test_step.dependOn(&b.addRunArtifact(examples_tests).step);
+
     // The fuzz targets use the built-in test runner: the fuzz protocol is
     // not implemented by the testingx simple runner, so this step leaves
     // `.test_runner` null. `zig build fuzz` runs every target once;
