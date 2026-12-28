@@ -13,9 +13,11 @@ const testing = std.testing;
 
 const DateTime = @import("civil/DateTime.zig");
 const rfc3339 = @import("fmt/rfc3339.zig");
+const rfc9557 = @import("fmt/rfc9557.zig");
 const Offset = @import("Offset.zig");
 const Timestamp = @import("Timestamp.zig");
 const Disambiguation = @import("tz/ambiguous.zig").Disambiguation;
+const Database = @import("tz/Database.zig");
 const Posix = @import("tz/Posix.zig");
 const TimeZone = @import("tz/TimeZone.zig");
 
@@ -173,4 +175,56 @@ fn fuzzPosix(_: void, smith: *testing.Smith) !void {
     for (samples) |dt| {
         _ = rule.toAmbiguousOffset(dt);
     }
+}
+
+const rfc9557_corpus: []const []const u8 = &.{
+    "2024-06-15T12:34:56-04:00[America/New_York]",
+    "2024-01-15T12:34:56-05:00[America/New_York]",
+    "2024-06-15T16:34:56Z[America/New_York]",
+    "2024-06-15T16:34:56-00:00[America/New_York]",
+    "2024-06-15T12:34:56+05:30[+05:30]",
+    "2024-03-10T02:30:00-05:00[America/New_York]",
+    "2024-11-03T01:30:00-04:00[America/New_York]",
+    "2024-06-15T12:34:56Z[America/New_York][u-ca=iso8601]",
+    "1850-01-01T00:00:00-04:56[America/New_York]",
+    "2024-06-15T12:34:56Z[!America/New_York]",
+};
+
+test "fuzz RFC 9557 parse and print" {
+    var db: Database = try .init(testing.allocator, testing.io, .{
+        .dir = "src/fixtures/zoneinfo",
+    });
+    defer db.deinit();
+    try testing.fuzz(&db, fuzzRfc9557, .{ .corpus = rfc9557_corpus });
+}
+
+fn fuzzRfc9557(db: *Database, smith: *testing.Smith) !void {
+    var input_buf: [128]u8 = undefined;
+    const length: usize = @intCast(smith.valueRangeAtMost(u32, 0, input_buf.len));
+    smith.bytes(input_buf[0..length]);
+    var options: rfc9557.ParseOptions = .{};
+    switch (smith.valueRangeAtMost(u32, 0, 3)) {
+        1 => options.offset_conflict = .always_offset,
+        2 => options.offset_conflict = .always_time_zone,
+        3 => options.offset_conflict = .prefer_offset,
+        else => {},
+    }
+    var zdt = rfc9557.parseZonedDateTime(db, input_buf[0..length], options) catch return;
+    defer zdt.deinit();
+    const zone_offset = zdt.zone.toOffset(zdt.timestamp);
+    try testing.expectEqual(zdt.offset.seconds, zone_offset.seconds);
+    const derived: DateTime = zdt.timestamp.toDateTime(zdt.offset);
+    try testing.expectEqual(derived, zdt.datetime);
+
+    var output_buf: [256]u8 = undefined;
+    const printed = rfc9557.printZonedDateTime(zdt, &output_buf) catch |err| {
+        try testing.expectEqual(error.OutOfRange, err);
+        return;
+    };
+    var reparsed = rfc9557.parseZonedDateTime(db, printed, .{}) catch return;
+    defer reparsed.deinit();
+    const want_seconds = zdt.timestamp.seconds;
+    const want_nanos = zdt.timestamp.nanoseconds;
+    try testing.expectEqual(want_seconds, reparsed.timestamp.seconds);
+    try testing.expectEqual(want_nanos, reparsed.timestamp.nanoseconds);
 }
