@@ -559,3 +559,145 @@ declaration uses an annotation and an anonymous call: `const d: Date = try
   a clean tree. `just ci` must exit 0, including `bench-smoke`.
 - Dependencies are fetched lazily; `build.zig` uses `dependencyLazy` and all
   use of its value sits inside `if (dep) |d| { ... }`.
+
+## Milestone 2: durations, zoned datetimes, and RFC 9557
+
+Date: 2026-12-28. Status: agreed API; matches `src/`.
+
+### Layers
+
+```
+src/unit.zig, src/round_mode.zig           lower-case enums, std only
+src/SignedDuration.zig                     std only
+src/Span.zig                               std, civil only (relative is Date/DateTime)
+src/Timestamp.zig                          imports civil, Offset, SignedDuration, Span
+src/civil/*                                imports Span/SignedDuration for arithmetic
+src/ZonedDateTime.zig                      tz layer; imports Span, SignedDuration, DateTime, TimeZone
+src/fmt/rfc9557.zig                        text layer; imports ZonedDateTime, Database, rfc3339
+```
+
+`Span` and `SignedDuration` live in the instant/duration layer above civil
+values and below zones. Civil `Date` and `DateTime` import them for
+`checkedAdd`/`until`; the dependency is a type-level cycle inside the same
+layer (Zig resolves file cycles that define no comptime state), and neither
+imports `Timezone`, `ZonedDateTime`, or `fmt`. `ZonedDateTime` owns a cloned
+`TimeZone` handle. `Span` has no zoned-relative mode: DST-aware differences
+come from `ZonedDateTime.until`, and rounding is civil/exact only.
+
+### Unit, RoundMode, SignedDuration, Span
+
+- `Unit = enum(u8) { nanosecond=0, microsecond, millisecond, second, minute,
+  hour, day, week, month, year }`. Order is ascending duration, so `.year >
+  .hour` and `Unit.next()` moves toward years.
+- `RoundMode = enum { ceil, floor, expand, trunc, halfCeil, halfFloor,
+  halfExpand, halfTrunc, halfEven }`, with the jiff/Temporal meanings
+  (`RoundMode::round_by_i128` at `crates/jiff/src/util/round.rs:295`).
+- `SignedDuration` stores `seconds: i64` and `nanoseconds: i32` with the
+  nanosecond part truncated toward zero and carrying the same sign as seconds
+  (jiff's representation: `init(12, -1)` is `(11, 999_999_999)`).
+  `asNanoseconds()` returns `i128`. `round(unit, increment, mode)` accepts
+  units hour through nanosecond and increments `1..=1_000_000_000`.
+- `Span` has ten public `i64` fields with default zero: `years`, `months`,
+  `weeks`, `days`, `hours`, `minutes`, `seconds`, `milliseconds`,
+  `microseconds`, `nanoseconds`. All nonzero units must share one sign;
+  operations on mixed-sign spans return `error.InvalidSpan`. `Relative` is
+  `union(enum) { date: Date, datetime: DateTime, days_are_24_hours: void }`.
+  Calendar units (day and above) require a relative value unless
+  `days_are_24_hours` covers day/week; month/year always need a civil
+  reference. `total(unit, TotalOptions)` returns `f64`; `round(RoundOptions)`
+  balances and rounds with `largest`, `smallest`, `mode`, `increment`, and
+  `relative`; `toDuration(DurationOptions)` converts to a `SignedDuration`.
+  `checkedAdd`/`checkedSub` with a relative follow jiff: add the first span to
+  the relative value, add the second, then take `until` with the largest
+  unit (`crates/jiff/src/span.rs:1780`).
+
+### Civil and instant arithmetic
+
+- `Date.checkedAdd(span)` / `checkedSub(span)`: years and months apply with
+  month-end clamping, then weeks, then days, then the time-only portion
+  truncated to whole civil days (`23h` adds 0 days, `28h` adds 1, as jiff's
+  `Date::checked_add`). `Date.checkedAddDuration` truncates the duration to
+  civil days. `Date.untilSpan(other, largest)` supports day through year and
+  returns `error.InvalidUnit` for smaller units; the existing `until` returns
+  days as `i32`.
+- `DateTime.checkedAdd(span)`: calendar units apply to the date with
+  clamping, time units add to the time and carry leftover days into the date.
+  `until(other, largest)` matches jiff's `until_with_largest_unit`
+  (`crates/jiff/src/civil/datetime.rs:3331`): units day and below use exact
+  civil nanoseconds and balance from `largest`; year/month/week/day compute a
+  date difference and a remainder time under 24h, borrowing a day when the
+  clock times point the other way.
+- `Timestamp.checkedAddDuration`/`checkedSubDuration` add exact time;
+  `Timestamp.until(other)` returns `SignedDuration` (`other - self`), `since`
+  returns `self - other`. `Timestamp` is exact and never consults a zone.
+
+### ZonedDateTime
+
+Public fields: `timestamp: Timestamp`, `offset: Offset`, `datetime:
+DateTime`, `zone: TimeZone`. Every `TimeZone` argument is borrowed: the
+callee clones it into any returned `ZonedDateTime`, so the caller still owns
+and deinits its handle. `init(timestamp, zone)` derives the offset and civil
+datetime from the zone. `clone()` clones the handle; `deinit()` drops it.
+`withTimeZone(zone)` keeps the instant and recomputes offset and civil time.
+
+- `TimeZone.toZonedDateTime(ts)` returns an owned `ZonedDateTime`.
+- `ZonedDateTime.fromDateTime(dt, zone, disambiguation)` resolves the civil
+  time through the zone with the given policy.
+- `startOfDay`/`endOfDay` resolve midnight or the last nanosecond through the
+  zone with compatible disambiguation, so a midnight gap picks the first
+  valid instant of the day.
+- `checkedAddSpan` follows jiff's `checked_add_span`
+  (`crates/jiff/src/zoned.rs:2328`): if the span has only time units, add them
+  to the timestamp; otherwise apply the calendar part to the civil datetime,
+  resolve with compatible disambiguation, then add the time part to the
+  timestamp. `checkedSubSpan` negates the span. `checkedAddDuration` adds to
+  the timestamp and recomputes offset and civil time.
+- `durationUntil(other)`/`durationSince(other)` return exact
+  `SignedDuration`; `until(other, largest)`/`since(other, largest)` return a
+  `Span`. With `largest <= hour`, the span comes from the exact instant
+  difference. Calendar units require equivalent zones (same name when both
+  named, else same handle) and otherwise return `error.DifferentTimeZones`;
+  the calendar difference follows jiff's `until_with_largest_unit`
+  (`crates/jiff/src/zoned.rs:4686`), borrowing calendar days around folds and
+  gaps so the returned span adds back to the end instant.
+- No `ZonedDateTime.round` in milestone 2.
+
+### RFC 9557
+
+`fmt.rfc9557` parses and prints strict RFC 9557 section 4.1 text: an RFC 3339
+date-time, a required time-zone annotation `[Zone]` or `[±HH:MM]` (critical
+`!` accepted), and zero or more suffix tags. Temporal-only forms (offset-less
+time, date-only, space separator, compact fields) are rejected. Unknown
+elective suffix tags are ignored; unknown critical tags and critical `u-ca`
+return `error.UnsupportedAnnotation`. Missing annotation is
+`error.MissingTimeZoneAnnotation`.
+
+```zig
+pub const OffsetConflict = enum { reject, always_offset, always_time_zone, prefer_offset };
+pub const ParseOptions = struct {
+    disambiguation: Disambiguation = .compatible,
+    offset_conflict: OffsetConflict = .reject,
+};
+pub fn parseZonedDateTime(db: *Database, input: []const u8, options: ParseOptions) Error!ZonedDateTime;
+pub fn printZonedDateTime(zdt: ZonedDateTime, buf: []u8) error{ NoSpaceLeft, OutOfRange }![]const u8;
+```
+
+`Z` and `-00:00` assert the UTC instant while leaving the local offset
+unknown; with a zone annotation the instant comes from the civil time at
+offset 0 and the zone supplies the local offset. A numeric offset asserts the
+local offset; if `zone.toOffset(instant)` disagrees, the offset-conflict
+policy decides: `reject` returns `error.OffsetConflict` (default),
+`always_offset` keeps the instant from the parsed offset and attaches the
+zone's offset at that instant, `always_time_zone` ignores the numeric offset
+and resolves civil time through the zone with `disambiguation`, and
+`prefer_offset` uses the offset when it is valid for the zone and otherwise
+falls back to `always_time_zone`. This matches jiff's `OffsetConflict`
+(`crates/jiff/src/tz/offset.rs:1788`). A `[±HH:MM]` annotation builds a
+fixed-offset zone with `TimeZone.fixed(db.gpa, offset)`.
+
+Print emits the civil datetime at the zoned value's offset, a numeric offset
+`±HH:MM` (zero is `+00:00`), fraction trimmed as in RFC 3339, then the
+annotation: `[name()]` when the zone has an IANA name, else `[±HH:MM]` of the
+offset. Sub-minute offsets (historical LMT) round to the nearest minute on
+print, matching jiff's `round_to_nearest_minute`. Years must be `0000..=9999`
+or print returns `error.OutOfRange`.
