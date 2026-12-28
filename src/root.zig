@@ -9,6 +9,7 @@ pub const Span = @import("Span.zig");
 pub const Timestamp = @import("Timestamp.zig");
 pub const tz = @import("tz.zig");
 pub const Unit = @import("unit.zig").Unit;
+pub const ZonedDateTime = @import("ZonedDateTime.zig");
 
 test {
     _ = @import("civil/calendar.zig");
@@ -32,4 +33,6 @@ test {
     _ = @import("tz/Database.zig");
     _ = @import("tz_conformance_test.zig");
     _ = @import("fmt/rfc3339.zig");
+    _ = @import("fmt/rfc9557.zig");
+    _ = @import("ZonedDateTime.zig");
 }
