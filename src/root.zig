@@ -9,4 +9,5 @@ test {
     _ = @import("civil/Date.zig");
     _ = @import("civil/IsoWeekDate.zig");
     _ = @import("civil/DateTime.zig");
+    _ = @import("civil_conformance_test.zig");
 }
