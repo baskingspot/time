@@ -12,3 +12,8 @@ All notable changes to time are recorded here. The format follows
 - `tz.TimeZone` loads TZif v1, v2, and v3 data and POSIX TZ rules, looks up offsets and civil time, and resolves gaps and folds through `AmbiguousTimestamp` and `Disambiguation` with explicit errors.
 - `tz.Database` discovers and caches system zones under an explicit root directory and environment, with no global state.
 - `fmt.rfc3339.parseTimestamp` and `fmt.rfc3339.formatTimestamp` parse and print strict RFC 3339 text into a caller buffer; second 60 is rejected and fractions are limited to nine digits.
+- `SignedDuration` represents an exact signed duration as `i64` seconds plus `i32` nanoseconds, with arithmetic, conversions, and rounding through `Unit` and `RoundMode`.
+- `Span`, `Unit`, and `RoundMode` add calendar and clock spans over ten units, `checkedAdd`, `checkedSub`, `toDuration`, `total`, and `round`, with nine rounding modes and civil relative dates.
+- `Date`, `DateTime`, and `Timestamp` add span and duration arithmetic, `until`/`since` differences, and `Date.untilSpan`/`sinceSpan` for calendar units.
+- `ZonedDateTime` carries an owned `TimeZone` handle with civil and instant accessors, DST-aware `checkedAddSpan`/`checkedSubSpan`, exact duration arithmetic, `until`/`since` spans, and `TimeZone.toZonedDateTime`.
+- `fmt.rfc9557.parseZonedDateTime` and `printZonedDateTime` parse and print strict RFC 9557 offset plus `[Zone]` text with disambiguation and offset-conflict policies.

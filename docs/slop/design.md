@@ -1,7 +1,7 @@
 # time design: milestone 1
 
-Date: 2026-12-28. Status: milestone 1 implemented. The API below matches `src/`;
-see `CHANGELOG.md` for the landed surface. Sources: `research/zeit-vs-jiff.md`, `baskingspot/ideas#31`,
+Date: 2026-12-28. Status: milestones 1 and 2 implemented. The API below matches
+`src/`; see `CHANGELOG.md` for the landed surface. Sources: `research/zeit-vs-jiff.md`, `baskingspot/ideas#31`,
 jiff `91ca39d` (`DESIGN.md` and `crates/jiff/src`), RFC 3339, RFC 8536, and
 IANA tzdata 2026f on this host (`/etc/zoneinfo`).
 
@@ -562,7 +562,7 @@ declaration uses an annotation and an anonymous call: `const d: Date = try
 
 ## Milestone 2: durations, zoned datetimes, and RFC 9557
 
-Date: 2026-12-28. Status: agreed API; matches `src/`.
+Date: 2026-12-28. Status: implemented; matches `src/`.
 
 ### Layers
 

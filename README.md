@@ -2,22 +2,23 @@
 
 Date and time in Zig: instants, civil dates, time zones, and spans.
 
-time keeps civil values, instants, and time zones as separate types, and makes each conversion between them explicit. Values are validated on construction, and RFC 3339 parsing and printing need no allocator.
+time keeps civil values, instants, durations, and time zones as separate types, and makes each conversion between them explicit. Values are validated on construction, and RFC 3339 and RFC 9557 parsing and printing need no allocator.
 
 This project is incubating. It is unstable, its API will change, and it is not ready to depend on.
 
 ## What is in it
 
-- `civil`: validated `Date`, `Time`, `DateTime`, `Weekday`, and `IsoWeekDate` over the proleptic Gregorian calendar, with Unix epoch day conversion, day arithmetic, and ISO week dates.
-- `Offset` and `Timestamp`: a fixed offset from UTC and an instant as `i64` seconds plus `i32` nanoseconds.
-- `tz`: `TimeZone` over TZif v1, v2, and v3 files and POSIX TZ rules, `Database` for system zone discovery and caching, offset lookup, and `AmbiguousTimestamp` with `Disambiguation` for gaps and folds.
+- `civil`: validated `Date`, `Time`, `DateTime`, `Weekday`, and `IsoWeekDate` over the proleptic Gregorian calendar, with Unix epoch day conversion, ISO week dates, and span and duration arithmetic through `checkedAdd` and `until`.
+- `Offset`, `Timestamp`, `SignedDuration`, `Span`, `Unit`, and `RoundMode`: a fixed offset from UTC, an instant as `i64` seconds plus `i32` nanoseconds, an exact signed duration, and a calendar span over ten units with `total` and nine rounding modes; `until`/`since` return spans from civil and zoned datetimes.
+- `tz`: `TimeZone` over TZif v1, v2, and v3 files and POSIX TZ rules, `Database` for system zone discovery and caching, offset lookup, `AmbiguousTimestamp` with `Disambiguation` for gaps and folds, and `ZonedDateTime` with an owned zone handle, DST-aware arithmetic, and `until`/`since`.
 - `fmt.rfc3339`: strict `parseTimestamp` and `formatTimestamp` with no allocator.
+- `fmt.rfc9557`: `parseZonedDateTime` and `printZonedDateTime` for offset plus `[Zone]` text, with gap/fold disambiguation and jiff's offset-conflict policies.
 
 Not implemented:
 
-- `Span`, `SignedDuration`, relative calendar arithmetic, and rounding.
-- `ZonedDateTime` and RFC 9557 text.
-- `strftime` and RFC 2822 text.
+- `Span.total` and `Span.round` relative to a `ZonedDateTime`, and `ZonedDateTime.round`.
+- `strftime`, RFC 2822, and ISO 8601 duration text.
+- Recurrence and series iteration.
 - Bundled time zone data, the Windows registry lookup, and the Android concatenated database.
 
 ## Install
