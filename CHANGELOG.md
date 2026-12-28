@@ -5,6 +5,8 @@ All notable changes to time are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-28
+
 ### Added
 
 - `civil.Date`, `civil.Time`, `civil.DateTime`, `civil.Weekday`, and `civil.IsoWeekDate` validate proleptic Gregorian fields, convert to and from Unix epoch days, add and subtract days, and convert ISO week dates.
