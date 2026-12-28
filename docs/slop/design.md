@@ -9,7 +9,7 @@ IANA tzdata 2026f on this host (`/etc/zoneinfo`).
 
 Milestone 1 ships:
 
-- civil layer: validated `Date`, `Time`, `DateTime`, `Weekday`, `ISOWeekDate`,
+- civil layer: validated `Date`, `Time`, `DateTime`, `Weekday`, `IsoWeekDate`,
   day arithmetic, ISO week conversion;
 - `Offset` (validated seconds east of UTC) and `Timestamp` (`i64` seconds plus
   `i32` nanoseconds, normalized);
@@ -28,7 +28,8 @@ room for all of them.
 Dependency direction is one way. A lower layer never imports a higher one.
 
 ```
-src/civil/{Date,Time,DateTime,Weekday,ISOWeekDate}.zig  imports std, civil only
+src/civil/{Date,Time,DateTime,IsoWeekDate}.zig, weekday.zig, calendar.zig
+                                                        imports std, civil only
 src/Offset.zig                                          imports std only
 src/Timestamp.zig                                       imports std, civil, Offset
 src/tz/{ZoneInfo,Tzif,Posix,Ambiguous,TimeZone,Database}.zig
@@ -44,7 +45,7 @@ of the layering and makes `Timestamp.toDateTime` infallible.
 `root.zig` is written by time-lead only. Public shape:
 
 ```zig
-pub const civil = @import("civil.zig");   // Date, Time, DateTime, Weekday, ISOWeekDate
+pub const civil = @import("civil.zig");   // Date, Time, DateTime, Weekday, IsoWeekDate
 pub const Offset = @import("Offset.zig");
 pub const Timestamp = @import("Timestamp.zig");
 pub const tz = @import("tz.zig");         // TimeZone, Database, AmbiguousOffset,
@@ -66,8 +67,8 @@ pub const Date = struct {
     year: i16, // -9999..=9999
     month: u8, // 1..=12
     day: u8,   // 1..=daysInMonth
-    pub const MIN: Date = .{ .year = -9999, .month = 1, .day = 1 };
-    pub const MAX: Date = .{ .year = 9999, .month = 12, .day = 31 };
+    pub const min: Date = .{ .year = -9999, .month = 1, .day = 1 };
+    pub const max: Date = .{ .year = 9999, .month = 12, .day = 31 };
     pub fn init(year: i16, month: u8, day: u8) Error!Date;
     pub fn fromUnixEpochDay(days: i32) Error!Date;
     pub fn toUnixEpochDay(self: Date) i32;
@@ -84,17 +85,22 @@ pub const Date = struct {
     pub fn yesterday(self: Date) Error!Date;
     pub fn until(self: Date, other: Date) i32;  // other - self
     pub fn since(self: Date, other: Date) i32;  // self - other
-    pub fn toIsoWeekDate(self: Date) ISOWeekDate;
-    pub fn fromIsoWeekDate(w: ISOWeekDate) Date;
+    pub fn toIsoWeekDate(self: Date) IsoWeekDate;
+    pub fn fromIsoWeekDate(w: IsoWeekDate) Date;
 };
-pub fn isLeapYear(year: i16) bool;
-pub fn daysInMonth(year: i16, month: u8) u8;
 ```
+
+`src/civil/calendar.zig` holds the pure calendar math (`isLeapYear`,
+`daysInMonth`, `daysFromCivil`, `civilFromDays`, `weekdayIndex`,
+`isLongIsoWeekYear`). `civil.zig` re-exports `civil.isLeapYear` and
+`civil.daysInMonth`; `Date.isLongIsoWeekYear` is not a method. `weekday.zig`
+holds the `Weekday` enum and its methods, lowercase because the file has no
+top-level fields (ziglint Z040).
 
 The proleptic Gregorian calendar includes year `0`. Conversion to and from
 Unix epoch days uses the Neri-Schneider algorithms (branchless, no division
 where possible) and is tested exhaustively over the full `Date` range. The
-epoch day range is -4,371,587..=2,932,896 (`Date.MIN..Date.MAX`, 7,304,483
+epoch day range is -4,371,587..=2,932,896 (`Date.min..Date.max`, 7,304,483
 days). Weekday derives from epoch day with 1970-01-01 = Thursday
 (`-9999-01-01` is Monday, `9999-12-31` is Friday).
 
@@ -106,8 +112,8 @@ pub const Time = struct {
     minute: u8,     // 0..=59
     second: u8,     // 0..=59 (60 rejected)
     nanosecond: u32, // total subsecond, 0..=999_999_999
-    pub const MIN: Time = .{ .hour = 0, .minute = 0, .second = 0, .nanosecond = 0 };
-    pub const MAX: Time = .{ .hour = 23, .minute = 59, .second = 59, .nanosecond = 999_999_999 };
+    pub const min: Time = .{ .hour = 0, .minute = 0, .second = 0, .nanosecond = 0 };
+    pub const max: Time = .{ .hour = 23, .minute = 59, .second = 59, .nanosecond = 999_999_999 };
     pub fn init(hour: u8, minute: u8, second: u8, nanosecond: u32) Error!Time;
 };
 ```
@@ -122,8 +128,8 @@ total; we keep one field, the total).
 pub const DateTime = struct {
     date: Date,
     time: Time,
-    pub const MIN: DateTime = .{ .date = Date.MIN, .time = Time.MIN };
-    pub const MAX: DateTime = .{ .date = Date.MAX, .time = Time.MAX };
+    pub const min: DateTime = .{ .date = Date.min, .time = Time.min };
+    pub const max: DateTime = .{ .date = Date.max, .time = Time.max };
     pub fn init(year: i16, month: u8, day: u8,
                 hour: u8, minute: u8, second: u8, nanosecond: u32) Error!DateTime;
     pub fn fromParts(date: Date, time: Time) DateTime;
@@ -135,7 +141,7 @@ pub const DateTime = struct {
 };
 ```
 
-`src/civil/Weekday.zig`:
+`src/civil/weekday.zig`:
 
 ```zig
 pub const Weekday = enum(u8) {
@@ -151,26 +157,26 @@ pub const Weekday = enum(u8) {
 };
 ```
 
-`src/civil/ISOWeekDate.zig`:
+`src/civil/IsoWeekDate.zig`:
 
 ```zig
-pub const ISOWeekDate = struct {
+pub const IsoWeekDate = struct {
     year: i16,       // -9999..=9999
     week: u8,        // 1..=53, 53 only in a long year
     weekday: Weekday,
-    pub const MIN: ISOWeekDate = .{ .year = -9999, .week = 1, .weekday = .monday };
-    pub const MAX: ISOWeekDate = .{ .year = 9999, .week = 52, .weekday = .friday };
-    pub fn init(year: i16, week: u8, weekday: Weekday) Error!ISOWeekDate;
-    pub fn fromDate(date: Date) ISOWeekDate;
-    pub fn toDate(self: ISOWeekDate) Date;
-    pub fn weeksInYear(self: ISOWeekDate) u8;
+    pub const min: IsoWeekDate = .{ .year = -9999, .week = 1, .weekday = .monday };
+    pub const max: IsoWeekDate = .{ .year = 9999, .week = 52, .weekday = .friday };
+    pub fn init(year: i16, week: u8, weekday: Weekday) Error!IsoWeekDate;
+    pub fn fromDate(date: Date) IsoWeekDate;
+    pub fn toDate(self: IsoWeekDate) Date;
+    pub fn weeksInYear(self: IsoWeekDate) u8;
 };
 pub fn isLongIsoWeekYear(year: i16) bool;
 ```
 
-`ISOWeekDate.init` rejects week 53 in a short year and rejects week 52
+`IsoWeekDate.init` rejects week 53 in a short year and rejects week 52
 Saturday/Sunday in year 9999, so `toDate` is infallible and stays inside
-`Date.MIN..Date.MAX`. `Date.MIN` is `-9999-W01-1`. Long years follow the
+`Date.min..Date.max`. `Date.min` is `-9999-W01-1`. Long years follow the
 400-year cycle (a year is long when it ends on Thursday, or ends on Friday in
 a leap year).
 
@@ -185,9 +191,9 @@ Read them directly (`.year`, `.hour`). Every arithmetic overflow is
 ```zig
 pub const Offset = struct {
     seconds: i32, // -93599..=93599 (25:59:59 west .. 25:59:59 east)
-    pub const MIN: Offset = .{ .seconds = -93599 };
-    pub const MAX: Offset = .{ .seconds = 93599 };
-    pub const UTC: Offset = .{ .seconds = 0 };
+    pub const min: Offset = .{ .seconds = -93599 };
+    pub const max: Offset = .{ .seconds = 93599 };
+    pub const utc: Offset = .{ .seconds = 0 };
     pub fn init(seconds: i32) Error!Offset; // error.InvalidOffset
     pub fn toDateTime(self: Offset, ts: Timestamp) DateTime;
     pub fn toTimestamp(self: Offset, dt: DateTime) Error!Timestamp;
@@ -205,9 +211,9 @@ returns the same errors as `Timestamp.fromDateTime`.
 pub const Timestamp = struct {
     seconds: i64,
     nanoseconds: i32, // normalized: always 0..=999_999_999
-    pub const MIN: Timestamp = .{ .seconds = -377705023201, .nanoseconds = 0 };
-    pub const MAX: Timestamp = .{ .seconds = 253402207200, .nanoseconds = 999_999_999 };
-    pub const UNIX_EPOCH: Timestamp = .{ .seconds = 0, .nanoseconds = 0 };
+    pub const min: Timestamp = .{ .seconds = -377705023201, .nanoseconds = 0 };
+    pub const max: Timestamp = .{ .seconds = 253402207200, .nanoseconds = 999_999_999 };
+    pub const unix_epoch: Timestamp = .{ .seconds = 0, .nanoseconds = 0 };
     pub fn init(seconds: i64, nanoseconds: i32) Error!Timestamp;
     pub fn fromSeconds(seconds: i64) Error!Timestamp;
     pub fn fromMilliseconds(milliseconds: i64) Error!Timestamp;
@@ -229,9 +235,9 @@ becomes `(1, 1)`, `(-2, 999_999_999)` stays `(-2, 999_999_999)` (it is
 -1.000000001 s), and `(2, 1_500_000_000)` is rejected with
 `error.InvalidNanosecond` (more than 1 s is not a fractional part).
 
-`MIN`/`MAX` are the jiff bounds chosen so that any `Timestamp` combined with
+`min`/`max` are the jiff bounds chosen so that any `Timestamp` combined with
 any legal `Offset` yields a civil `DateTime` in range:
-`MIN = -377705116800 - (-93599)` and `MAX = 253402300799 - 93599`. As a
+`min = -377705116800 - (-93599)` and `max = 253402300799 - 93599`. As a
 consequence `Timestamp.toDateTime(offset)` is infallible for every validated
 `Offset`. The reverse direction can fail near the civil limits:
 `9999-12-31T23:59:59.999999999` with offset `+25:59:59` is outside the
@@ -240,7 +246,7 @@ consequence `Timestamp.toDateTime(offset)` is infallible for every validated
 
 `Timestamp.toDateTime(offset)` computes `local_seconds = seconds + offset.seconds`
 (floor) and splits into epoch day and second of day; `fromDateTime` computes
-`seconds = local_epoch_seconds - offset.seconds` and checks `MIN..=MAX`.
+`seconds = local_epoch_seconds - offset.seconds` and checks `min..=max`.
 No civil type imports `Timestamp` or `Offset`.
 
 ## Time zone layer
@@ -313,7 +319,7 @@ This is jiff's table (`crates/jiff/src/tz/ambiguous.rs:486-780`): on a gap
 `07:30Z` (which is `03:30-04:00`, the civil time after the gap); earlier to
 `06:30Z`; later to `07:30Z`. On a fold `2024-11-03T01:30`, compatible and
 earlier give `05:30Z` (`-04:00`), later gives `06:30Z` (`-05:00`).
-`resolve` can also return `error.OutOfRange` near `DateTime.MIN/MAX`.
+`resolve` can also return `error.OutOfRange` near `DateTime.min/max`.
 
 ### TZif rules
 
@@ -426,7 +432,7 @@ with `error.InvalidTime` (next section). Invalid calendar dates are
 `error.InvalidDate`; hour 24, minute/second out of range are `error.InvalidTime`;
 an offset outside ranges is `error.InvalidOffset`; wrong separators, missing
 fields, signs or five-digit years, and trailing bytes are `error.InvalidFormat`.
-A syntactically valid timestamp whose instant falls outside `Timestamp.MIN..MAX`
+A syntactically valid timestamp whose instant falls outside `Timestamp.min..Timestamp.max`
 (e.g. `9999-12-31T23:59:59-23:59`) is `error.OutOfRange`.
 
 `formatTimestamp` prints UTC: four-digit year `0000`..`9999`, zero-padded
@@ -495,7 +501,7 @@ Coverage:
 - Civil: every month length and leap rule, weekday over a range of epoch days,
   ISO week dates incl. 53-week years and year boundaries, day arithmetic
   across negative epoch, exhaustive epoch-day round-trip over
-  `Date.MIN..Date.MAX`.
+  `Date.min..Date.max`.
 - Timestamp: min/max, normalization of mixed signs, `from*`/`toNanoseconds`
   boundaries, `toDateTime`/`fromDateTime` at civil and offset limits.
 - TZif: v1, v2 fat, v2 slim, v3 (Asia/Jerusalem footer hour 26), jiff's 13
@@ -520,6 +526,16 @@ Coverage:
   POSIX rule offset. Rows in `src/fmt/rfc3339_bench.zig`, `src/tz_bench.zig`
   and `src/civil_bench.zig`, registered in `src/bench.zig`; `just bench-smoke`
   gates CI.
+
+## House lint conventions
+
+`ziglint` is the gate. Constants are snake_case (`Date.min`, `Date.max`,
+`Timestamp.unix_epoch`, `Offset.utc`), not SCREAMING_CASE (Z006). Acronyms use
+standard casing (`IsoWeekDate`, `Tzif`, `Rfc3339` only in prose; identifiers
+`parseTimestamp`) (Z032). A file with no top-level fields is lowercase
+(`weekday.zig` holding the `Weekday` enum). A type-named constructor call in a
+declaration uses an annotation and an anonymous call: `const d: Date = try
+.init(...)` (Z038). Lines stay at 100 bytes or fewer (Z024).
 
 ## Work split and rules
 

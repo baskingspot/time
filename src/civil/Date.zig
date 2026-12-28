@@ -1,0 +1,280 @@
+//! A proleptic Gregorian civil date.
+
+const std = @import("std");
+const testing = std.testing;
+
+const calendar = @import("calendar.zig");
+const IsoWeekDate = @import("IsoWeekDate.zig");
+const Weekday = @import("weekday.zig").Weekday;
+
+const Date = @This();
+
+pub const Error = error{
+    InvalidYear,
+    InvalidMonth,
+    InvalidDay,
+    OutOfRange,
+};
+
+/// Proleptic Gregorian year, `-9999..=9999`. Year 0 is 1 BCE.
+year: i16,
+/// Month of the year, `1..=12`.
+month: u8,
+/// Day of the month, `1..=daysInMonth`.
+day: u8,
+
+pub const min: Date = .{ .year = -9999, .month = 1, .day = 1 };
+pub const max: Date = .{ .year = 9999, .month = 12, .day = 31 };
+
+/// Validate and build a civil date.
+pub fn init(year: i16, month: u8, day: u8) Error!Date {
+    if (year < -9999 or year > 9999) return error.InvalidYear;
+    if (month < 1 or month > 12) return error.InvalidMonth;
+    if (day < 1 or day > calendar.daysInMonth(year, month)) return error.InvalidDay;
+    return .{ .year = year, .month = month, .day = day };
+}
+
+/// Build a date from days since the Unix epoch, 1970-01-01.
+pub fn fromUnixEpochDay(days: i32) Error!Date {
+    if (days < calendar.min_epoch_day or days > calendar.max_epoch_day) {
+        return error.OutOfRange;
+    }
+    const ymd = calendar.civilFromDays(days);
+    return .{ .year = ymd.year, .month = ymd.month, .day = ymd.day };
+}
+
+/// Days since the Unix epoch, 1970-01-01.
+pub fn toUnixEpochDay(self: Date) i32 {
+    return calendar.daysFromCivil(self.year, self.month, self.day);
+}
+
+/// The day of the week for this date.
+pub fn weekday(self: Date) Weekday {
+    return @fromBackingInt(calendar.weekdayIndex(self.toUnixEpochDay()));
+}
+
+/// Day of the year, `1..=366`.
+pub fn dayOfYear(self: Date) u16 {
+    return calendar.dayOfYear(self.year, self.month, self.day);
+}
+
+/// Number of days in this date's month.
+pub fn daysInMonth(self: Date) u8 {
+    return calendar.daysInMonth(self.year, self.month);
+}
+
+/// Number of days in this date's year.
+pub fn daysInYear(self: Date) u16 {
+    return if (self.inLeapYear()) 366 else 365;
+}
+
+/// Whether this date's year is a leap year.
+pub fn inLeapYear(self: Date) bool {
+    return calendar.isLeapYear(self.year);
+}
+
+/// The first day of this date's month.
+pub fn firstOfMonth(self: Date) Date {
+    return .{ .year = self.year, .month = self.month, .day = 1 };
+}
+
+/// The last day of this date's month.
+pub fn lastOfMonth(self: Date) Date {
+    return .{ .year = self.year, .month = self.month, .day = self.daysInMonth() };
+}
+
+/// Add days, or return `error.OutOfRange` outside `min..max`.
+pub fn checkedAddDays(self: Date, days: i32) error{OutOfRange}!Date {
+    const total: i64 = @as(i64, self.toUnixEpochDay()) + days;
+    if (total < calendar.min_epoch_day or total > calendar.max_epoch_day) {
+        return error.OutOfRange;
+    }
+    const ymd = calendar.civilFromDays(@intCast(total));
+    return .{ .year = ymd.year, .month = ymd.month, .day = ymd.day };
+}
+
+/// Subtract days, or return `error.OutOfRange` outside `min..max`.
+pub fn checkedSubDays(self: Date, days: i32) error{OutOfRange}!Date {
+    const total: i64 = @as(i64, self.toUnixEpochDay()) - days;
+    if (total < calendar.min_epoch_day or total > calendar.max_epoch_day) {
+        return error.OutOfRange;
+    }
+    const ymd = calendar.civilFromDays(@intCast(total));
+    return .{ .year = ymd.year, .month = ymd.month, .day = ymd.day };
+}
+
+/// The next day, or `error.OutOfRange` at `max`.
+pub fn tomorrow(self: Date) error{OutOfRange}!Date {
+    return self.checkedAddDays(1);
+}
+
+/// The previous day, or `error.OutOfRange` at `min`.
+pub fn yesterday(self: Date) error{OutOfRange}!Date {
+    return self.checkedSubDays(1);
+}
+
+/// Days from this date forward to `other`.
+pub fn until(self: Date, other: Date) i32 {
+    return other.toUnixEpochDay() - self.toUnixEpochDay();
+}
+
+/// Days from `other` forward to this date.
+pub fn since(self: Date, other: Date) i32 {
+    return self.toUnixEpochDay() - other.toUnixEpochDay();
+}
+
+/// The ISO 8601 week date for this date.
+pub fn toIsoWeekDate(self: Date) IsoWeekDate {
+    const doy: i32 = self.dayOfYear();
+    const weekday_value = self.weekday();
+    const weekday_index: i32 = weekday_value.toMondayZeroOffset();
+    // ISO week 1 contains the year's first Thursday.
+    const thursday: i32 = doy + 3 - weekday_index;
+    const week: i32 = @divTrunc(thursday + 6, 7);
+    if (week >= 1 and week <= 52) {
+        return .{ .year = self.year, .week = @intCast(week), .weekday = weekday_value };
+    }
+    if (week == 0) {
+        // Only Jan 1..3 land in the previous ISO year, and -9999-01-01 is a
+        // Monday, so `year - 1` cannot underflow here.
+        std.debug.assert(self.year > -9999);
+        const prev: i16 = self.year - 1;
+        const prev_week: u8 = if (calendar.isLongIsoWeekYear(prev)) 53 else 52;
+        return .{ .year = prev, .week = prev_week, .weekday = weekday_value };
+    }
+    if (week == 53 and calendar.isLongIsoWeekYear(self.year)) {
+        return .{ .year = self.year, .week = 53, .weekday = weekday_value };
+    }
+    // Only Dec 29..31 land in the next ISO year, and 9999-12-31 is
+    // 9999-W52-5, so `year + 1` cannot overflow here.
+    std.debug.assert(self.year < 9999);
+    return .{ .year = self.year + 1, .week = 1, .weekday = weekday_value };
+}
+
+/// The Gregorian date for an ISO week date.
+pub fn fromIsoWeekDate(weekdate: IsoWeekDate) Date {
+    return weekdate.toDate();
+}
+
+test "epoch day bounds" {
+    try testing.expectEqual(@as(i32, -4371587), calendar.min_epoch_day);
+    try testing.expectEqual(@as(i32, 2932896), calendar.max_epoch_day);
+    try testing.expectEqual(calendar.min_epoch_day, Date.min.toUnixEpochDay());
+    try testing.expectEqual(calendar.max_epoch_day, Date.max.toUnixEpochDay());
+    try testing.expectEqual(@as(i32, 7_304_483), Date.max.since(Date.min));
+}
+
+test "init validates fields" {
+    try testing.expectError(error.InvalidYear, Date.init(-10000, 1, 1));
+    try testing.expectError(error.InvalidYear, Date.init(10000, 1, 1));
+    try testing.expectError(error.InvalidMonth, Date.init(2024, 0, 1));
+    try testing.expectError(error.InvalidMonth, Date.init(2024, 13, 1));
+    try testing.expectError(error.InvalidDay, Date.init(2024, 2, 30));
+    try testing.expectError(error.InvalidDay, Date.init(2023, 2, 29));
+    try testing.expectError(error.InvalidDay, Date.init(2024, 4, 31));
+    try testing.expectEqual(@as(u8, 29), (try Date.init(2024, 2, 29)).day);
+}
+
+test "leap years" {
+    const leaps = [_]i16{ -400, -104, -4, 0, 1904, 2000, 2004, 2024 };
+    const common = [_]i16{ -401, -100, -1, 1900, 1999, 2001, 2002, 2023, 2100 };
+    for (leaps) |year| try testing.expect(calendar.isLeapYear(year));
+    for (common) |year| try testing.expect(!calendar.isLeapYear(year));
+}
+
+test "weekdays" {
+    try testing.expectEqual(Weekday.thursday, (try Date.init(1970, 1, 1)).weekday());
+    try testing.expectEqual(Weekday.monday, Date.min.weekday());
+    try testing.expectEqual(Weekday.friday, Date.max.weekday());
+    try testing.expectEqual(Weekday.saturday, (try Date.init(2026, 2, 14)).weekday());
+    try testing.expectEqual(Weekday.sunday, (try Date.init(2026, 2, 15)).weekday());
+    try testing.expectEqual(Weekday.monday, (try Date.init(2026, 2, 16)).weekday());
+}
+
+test "day of year" {
+    try testing.expectEqual(@as(u16, 1), (try Date.init(2024, 1, 1)).dayOfYear());
+    try testing.expectEqual(@as(u16, 60), (try Date.init(2024, 2, 29)).dayOfYear());
+    try testing.expectEqual(@as(u16, 61), (try Date.init(2024, 3, 1)).dayOfYear());
+    try testing.expectEqual(@as(u16, 60), (try Date.init(2023, 3, 1)).dayOfYear());
+    try testing.expectEqual(@as(u16, 365), Date.max.dayOfYear());
+}
+
+test "month and year helpers" {
+    const d: Date = try .init(2024, 2, 10);
+    try testing.expectEqual(@as(u8, 29), d.daysInMonth());
+    try testing.expectEqual(@as(u16, 366), d.daysInYear());
+    try testing.expect(d.inLeapYear());
+    try testing.expectEqual(Date{ .year = 2024, .month = 2, .day = 1 }, d.firstOfMonth());
+    try testing.expectEqual(Date{ .year = 2024, .month = 2, .day = 29 }, d.lastOfMonth());
+}
+
+test "day arithmetic and bounds" {
+    const leap_day: Date = try .init(2024, 2, 28);
+    try testing.expectEqual(@as(u8, 29), (try leap_day.checkedAddDays(1)).day);
+    try testing.expectEqual(@as(u8, 28), (try (try Date.init(2023, 3, 1)).checkedSubDays(1)).day);
+    try testing.expectEqual(
+        @as(i16, 2024),
+        (try (try Date.init(2023, 12, 31)).checkedAddDays(1)).year,
+    );
+    try testing.expectError(error.OutOfRange, Date.max.checkedAddDays(1));
+    try testing.expectError(error.OutOfRange, Date.min.checkedSubDays(1));
+    try testing.expectError(error.OutOfRange, Date.min.checkedAddDays(-2_147_483_648));
+    try testing.expectEqual(
+        @as(i32, 366),
+        (try Date.init(2023, 7, 1)).until(try Date.init(2024, 7, 1)),
+    );
+    try testing.expectEqual(
+        @as(i32, 366),
+        (try Date.init(2024, 7, 1)).since(try Date.init(2023, 7, 1)),
+    );
+    try testing.expectEqual(
+        @as(i32, -366),
+        (try Date.init(2023, 7, 1)).since(try Date.init(2024, 7, 1)),
+    );
+}
+
+test "unix epoch day round-trip across the full range" {
+    var days: i32 = calendar.min_epoch_day;
+    while (days <= calendar.max_epoch_day) : (days += 1) {
+        const date: Date = try .fromUnixEpochDay(days);
+        try testing.expectEqual(days, date.toUnixEpochDay());
+    }
+    try testing.expectError(error.OutOfRange, Date.fromUnixEpochDay(calendar.min_epoch_day - 1));
+    try testing.expectError(error.OutOfRange, Date.fromUnixEpochDay(calendar.max_epoch_day + 1));
+}
+
+test "ISO week date round-trip across the full range" {
+    var days: i32 = calendar.min_epoch_day;
+    while (days <= calendar.max_epoch_day) : (days += 97) {
+        const date: Date = try .fromUnixEpochDay(days);
+        const iso = date.toIsoWeekDate();
+        try testing.expectEqual(date, iso.toDate());
+    }
+}
+
+test "known ISO week boundaries" {
+    // 2021-01-01 is 2020-W53-5; 2021 is a short year; 2024-12-31 is 2025-W01-2.
+    const d: Date = try .init(2021, 1, 1);
+    const iso = d.toIsoWeekDate();
+    try testing.expectEqual(@as(i16, 2020), iso.year);
+    try testing.expectEqual(@as(u8, 53), iso.week);
+    try testing.expectEqual(Weekday.friday, iso.weekday);
+    try testing.expectEqual(d, iso.toDate());
+
+    const jan1_2024: Date = try .init(2024, 1, 1);
+    const iso24 = jan1_2024.toIsoWeekDate();
+    try testing.expectEqual(@as(i16, 2024), iso24.year);
+    try testing.expectEqual(@as(u8, 1), iso24.week);
+    try testing.expectEqual(Weekday.monday, iso24.weekday);
+
+    const dec31_2024: Date = try .init(2024, 12, 31);
+    const iso_end = dec31_2024.toIsoWeekDate();
+    try testing.expectEqual(@as(i16, 2025), iso_end.year);
+    try testing.expectEqual(@as(u8, 1), iso_end.week);
+    try testing.expectEqual(Weekday.tuesday, iso_end.weekday);
+    try testing.expectEqual(dec31_2024, iso_end.toDate());
+
+    try testing.expect(calendar.isLongIsoWeekYear(2020));
+    try testing.expect(!calendar.isLongIsoWeekYear(2021));
+    try testing.expectEqual(@as(u8, 53), (try Date.init(2020, 1, 1)).toIsoWeekDate().weeksInYear());
+}
