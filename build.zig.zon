@@ -80,8 +80,7 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        // For example...
-        //"LICENSE",
-        //"README.md",
+        "LICENSE",
+        "THIRD_PARTY.md",
     },
 }
