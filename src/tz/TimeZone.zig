@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const DateTime = @import("../civil/DateTime.zig");
 const Offset = @import("../Offset.zig");
 const Timestamp = @import("../Timestamp.zig");
+const ZonedDateTime = @import("../ZonedDateTime.zig");
 const Ambiguous = @import("ambiguous.zig");
 const AmbiguousOffset = Ambiguous.AmbiguousOffset;
 const AmbiguousTimestamp = Ambiguous.AmbiguousTimestamp;
@@ -91,6 +92,11 @@ pub fn fromTzif(gpa: Allocator, bytes: []const u8) FromTzifError!TimeZone {
     return .{ .kind = .{ .zone = try Tzif.parse(gpa, bytes, null) } };
 }
 
+/// Wraps an instant as a zoned datetime in this zone.
+pub fn toZonedDateTime(self: TimeZone, ts: Timestamp) ZonedDateTime {
+    return .init(ts, self);
+}
+
 /// Takes ownership of a zone info allocation. Internal to the tz layer.
 pub fn adoptZone(info: *ZoneInfo) TimeZone {
     return .{ .kind = .{ .zone = info } };
@@ -118,6 +124,24 @@ pub fn name(self: TimeZone) ?[]const u8 {
     return switch (self.kind) {
         .zone => |info| info.name(),
         .fixed => null,
+    };
+}
+
+/// Returns true when two handles name the same zone. Named handles compare by
+/// name; unnamed handles compare by identity, and fixed offsets by value.
+pub fn equivalent(self: TimeZone, other: TimeZone) bool {
+    if (self.name()) |a| {
+        if (other.name()) |b| return std.mem.eql(u8, a, b);
+    }
+    return switch (self.kind) {
+        .fixed => |a| switch (other.kind) {
+            .fixed => |b| a.seconds == b.seconds,
+            .zone => false,
+        },
+        .zone => |a| switch (other.kind) {
+            .zone => |b| a == b,
+            .fixed => false,
+        },
     };
 }
 
