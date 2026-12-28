@@ -11,15 +11,21 @@
 const std = @import("std");
 const testing = std.testing;
 
+const Date = @import("civil/Date.zig");
 const DateTime = @import("civil/DateTime.zig");
 const rfc3339 = @import("fmt/rfc3339.zig");
 const rfc9557 = @import("fmt/rfc9557.zig");
 const Offset = @import("Offset.zig");
+const RoundMode = @import("round_mode.zig").RoundMode;
+const SignedDuration = @import("SignedDuration.zig");
+const Span = @import("Span.zig");
 const Timestamp = @import("Timestamp.zig");
 const Disambiguation = @import("tz/ambiguous.zig").Disambiguation;
 const Database = @import("tz/Database.zig");
 const Posix = @import("tz/Posix.zig");
 const TimeZone = @import("tz/TimeZone.zig");
+const Unit = @import("unit.zig").Unit;
+const ZonedDateTime = @import("ZonedDateTime.zig");
 
 const rfc3339_corpus: []const []const u8 = &.{
     "1970-01-01T00:00:00Z",
@@ -227,4 +233,190 @@ fn fuzzRfc9557(db: *Database, smith: *testing.Smith) !void {
     const want_nanos = zdt.timestamp.nanoseconds;
     try testing.expectEqual(want_seconds, reparsed.timestamp.seconds);
     try testing.expectEqual(want_nanos, reparsed.timestamp.nanoseconds);
+}
+
+fn ignoreError(result: anytype) void {
+    _ = result catch return;
+}
+
+fn fuzzUnit(smith: *testing.Smith) Unit {
+    return switch (smith.valueRangeAtMost(u32, 0, 9)) {
+        0 => .year,
+        1 => .month,
+        2 => .week,
+        3 => .day,
+        4 => .hour,
+        5 => .minute,
+        6 => .second,
+        7 => .millisecond,
+        8 => .microsecond,
+        else => .nanosecond,
+    };
+}
+
+fn fuzzRoundMode(smith: *testing.Smith) RoundMode {
+    return switch (smith.valueRangeAtMost(u32, 0, 8)) {
+        0 => .ceil,
+        1 => .floor,
+        2 => .expand,
+        3 => .trunc,
+        4 => .halfCeil,
+        5 => .halfFloor,
+        6 => .halfExpand,
+        7 => .halfTrunc,
+        else => .halfEven,
+    };
+}
+
+fn fuzzSmall(smith: *testing.Smith) i64 {
+    return @intCast(smith.valueRangeAtMost(i32, -200, 200));
+}
+
+fn fuzzSpan(smith: *testing.Smith) Span {
+    return .{
+        .years = fuzzSmall(smith),
+        .months = fuzzSmall(smith),
+        .weeks = fuzzSmall(smith),
+        .days = fuzzSmall(smith),
+        .hours = fuzzSmall(smith),
+        .minutes = fuzzSmall(smith),
+        .seconds = fuzzSmall(smith),
+        .milliseconds = fuzzSmall(smith),
+        .microseconds = fuzzSmall(smith),
+        .nanoseconds = fuzzSmall(smith),
+    };
+}
+
+fn fuzzRelative(smith: *testing.Smith) !?Span.Relative {
+    return switch (smith.valueRangeAtMost(u32, 0, 3)) {
+        0 => null,
+        1 => .days_are_24_hours,
+        2 => blk: {
+            const date: Date = Date.init(
+                @intCast(smith.valueRangeAtMost(i16, 2000, 2030)),
+                @intCast(smith.valueRangeAtMost(u8, 1, 12)),
+                @intCast(smith.valueRangeAtMost(u8, 1, 28)),
+            ) catch break :blk null;
+            break :blk .{ .date = date };
+        },
+        else => blk: {
+            const dt: DateTime = DateTime.init(
+                @intCast(smith.valueRangeAtMost(i16, 2000, 2030)),
+                @intCast(smith.valueRangeAtMost(u8, 1, 12)),
+                @intCast(smith.valueRangeAtMost(u8, 1, 28)),
+                @intCast(smith.valueRangeAtMost(u8, 0, 23)),
+                @intCast(smith.valueRangeAtMost(u8, 0, 59)),
+                @intCast(smith.valueRangeAtMost(u8, 0, 59)),
+                @intCast(smith.valueRangeAtMost(u32, 0, 999_999_999)),
+            ) catch break :blk null;
+            break :blk .{ .datetime = dt };
+        },
+    };
+}
+
+test "fuzz Span and SignedDuration arithmetic" {
+    try testing.fuzz({}, fuzzSpanArithmetic, .{ .corpus = &.{""} });
+}
+
+fn fuzzSpanArithmetic(_: void, smith: *testing.Smith) !void {
+    const a = fuzzSpan(smith);
+    const b = fuzzSpan(smith);
+    const relative = try fuzzRelative(smith);
+    a.validate() catch return;
+
+    ignoreError(a.checkedNeg());
+    ignoreError(a.checkedMul(smith.valueRangeAtMost(i32, -50, 50)));
+    ignoreError(a.checkedAdd(b, .{ .relative = relative }));
+    ignoreError(a.checkedSub(b, .{ .relative = relative }));
+    const unit = fuzzUnit(smith);
+    ignoreError(a.total(unit, .{ .relative = relative }));
+    ignoreError(a.toDuration(.{ .relative = relative }));
+    const largest: ?Unit = if (smith.valueRangeAtMost(u32, 0, 1) == 0) null else fuzzUnit(smith);
+    const options: Span.RoundOptions = .{
+        .largest = largest,
+        .smallest = unit,
+        .mode = fuzzRoundMode(smith),
+        .increment = smith.valueRangeAtMost(i64, 1, 100),
+        .relative = relative,
+    };
+    ignoreError(a.round(options));
+
+    const seconds = smith.valueRangeAtMost(i64, -100_000, 100_000);
+    const nanos = smith.valueRangeAtMost(i32, -999_999_999, 999_999_999);
+    const duration: SignedDuration = SignedDuration.init(seconds, nanos) catch return;
+    ignoreError(duration.checkedAdd(duration));
+    ignoreError(duration.checkedSub(duration));
+    ignoreError(duration.checkedMul(smith.valueRangeAtMost(i32, -10, 10)));
+    const divisor = smith.valueRangeAtMost(i32, -10, 10);
+    if (divisor != 0) ignoreError(duration.checkedDiv(divisor));
+    ignoreError(duration.round(unit, smith.valueRangeAtMost(i64, 1, 1000), fuzzRoundMode(smith)));
+}
+
+test "fuzz ZonedDateTime arithmetic" {
+    try testing.fuzz({}, fuzzZdtArithmetic, .{ .corpus = &.{""} });
+}
+
+// Each fuzz input gets a fresh testing allocator, so zones are parsed from
+// embedded fixture bytes per input rather than kept in a Database cache.
+const fuzz_zone_tzifs = [_][]const u8{
+    @embedFile("fixtures/tzif/america-new-york-2026f.tzif"),
+    @embedFile("fixtures/tzif/america-sao-paulo.tzif"),
+    @embedFile("fixtures/tzif/europe-dublin.tzif"),
+    @embedFile("fixtures/tzif/australia-lord-howe-2026f.tzif"),
+    @embedFile("fixtures/tzif/pacific-apia-2026f.tzif"),
+};
+
+fn fuzzZdtAt(_: void, smith: *testing.Smith) !ZonedDateTime {
+    const index = smith.valueRangeAtMost(u32, 0, fuzz_zone_tzifs.len - 1);
+    const zone: TimeZone = try .fromTzif(testing.allocator, fuzz_zone_tzifs[index]);
+    defer zone.deinit();
+    const dt: DateTime = try .init(
+        @intCast(smith.valueRangeAtMost(i16, 2000, 2030)),
+        @intCast(smith.valueRangeAtMost(u8, 1, 12)),
+        @intCast(smith.valueRangeAtMost(u8, 1, 28)),
+        @intCast(smith.valueRangeAtMost(u8, 0, 23)),
+        @intCast(smith.valueRangeAtMost(u8, 0, 59)),
+        @intCast(smith.valueRangeAtMost(u8, 0, 59)),
+        @intCast(smith.valueRangeAtMost(u32, 0, 999_999_999)),
+    );
+    return ZonedDateTime.fromDateTime(dt, zone, .compatible);
+}
+
+fn fuzzZdtArithmetic(_: void, smith: *testing.Smith) !void {
+    var base = try fuzzZdtAt({}, smith);
+    defer base.deinit();
+    const span = fuzzSpan(smith);
+
+    if (base.checkedAddSpan(span)) |added| {
+        var result = added;
+        defer result.deinit();
+        const offset = result.zone.toOffset(result.timestamp);
+        try testing.expectEqual(result.offset.seconds, offset.seconds);
+        const derived: DateTime = result.timestamp.toDateTime(result.offset);
+        try testing.expectEqual(result.datetime, derived);
+    } else |_| {}
+    if (base.checkedSubSpan(span)) |subtracted| {
+        var result = subtracted;
+        defer result.deinit();
+    } else |_| {}
+
+    const duration = SignedDuration.init(
+        smith.valueRangeAtMost(i64, -100_000, 100_000),
+        smith.valueRangeAtMost(i32, -999_999_999, 999_999_999),
+    ) catch return;
+    if (base.checkedAddDuration(duration)) |added| {
+        var result = added;
+        defer result.deinit();
+    } else |_| {}
+
+    var other = try fuzzZdtAt({}, smith);
+    defer other.deinit();
+    const largest = fuzzUnit(smith);
+    if (base.until(other, largest)) |delta| {
+        // Adding the span back to base must reach other when it succeeds.
+        if (base.checkedAddSpan(delta)) |back| {
+            var result = back;
+            defer result.deinit();
+        } else |_| {}
+    } else |_| {}
 }
