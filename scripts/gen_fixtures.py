@@ -450,6 +450,13 @@ ZONES = [
     ("Antarctica/Troll", "antarctica-troll.tzif"),
     ("Asia/Tokyo", "asia-tokyo.tzif"),
     ("Pacific/Honolulu", "pacific-honolulu.tzif"),
+    ("Australia/Sydney_RHEL8", "australia-sydney-rhel8.tzif"),
+    ("America/Boa_Vista", "america-boa-vista.tzif"),
+    ("America/Sao_Paulo", "america-sao-paulo.tzif"),
+    ("America/Sitka", "america-sitka.tzif"),
+    ("Australia/Tasmania", "australia-tasmania.tzif"),
+    ("Etc/UTC", "utc.tzif"),
+    ("America/New_York_2024a", "america-new-york.tzif"),
 ]
 
 
@@ -463,19 +470,23 @@ def zone_vectors():
                         len(zone.trans) - 2, len(zone.trans) - 1):
                 if 0 <= idx < len(zone.trans):
                     t = zone.trans[idx]
-                    stamps.update((t - 1, t, t + 1))
+                    if -377705023201 <= t <= 253402207200:
+                        stamps.update((t - 1, t, t + 1))
             t0 = zone.trans[0]
-            stamps.update((t0 - 86400, t0 - 1))
+            if -377705023201 <= t0 <= 253402207200:
+                stamps.update((t0 - 86400, t0 - 1))
         # Around a few historical transitions.
         for t in zone.trans:
-            if 1900 < dt.datetime.fromtimestamp(max(t, 1), dt.timezone.utc).year < 2030:
-                stamps.add(t)
-                break
+            if 0 < t < 253402207200:
+                year = dt.datetime.fromtimestamp(t, dt.timezone.utc).year
+                if 1900 < year < 2030:
+                    stamps.add(t)
+                    break
         out = []
         for ts in sorted(stamps):
             try:
                 off, ab, dst, d = zone.py_offset(ts)
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, OSError):
                 continue
             raw = zone.raw_offset(ts)
             if raw is not None:
