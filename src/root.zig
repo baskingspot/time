@@ -1,4 +1,4 @@
-//! Date and time in Zig: civil dates, instants, time zones, and RFC 3339 text.
+//! Date and time in Zig: instants, civil dates, time zones, and spans.
 
 pub const civil = @import("civil.zig");
 
