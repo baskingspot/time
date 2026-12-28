@@ -156,6 +156,21 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
+    // The fuzz targets use the built-in test runner: the fuzz protocol is
+    // not implemented by the testingx simple runner, so this step leaves
+    // `.test_runner` null. `zig build fuzz` runs every target once;
+    // `zig build fuzz --fuzz=10000` searches for failures.
+    const fuzz_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/fuzz.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
+    const fuzz_step = b.step("fuzz", "Run the fuzz targets once, or with --fuzz=COUNT");
+    fuzz_step.dependOn(&run_fuzz_tests.step);
+
     // The benchmark suite. testingx builds it fast; the library gets its own
     // `.fast` module so rows never measure Debug code. Replace the placeholder
     // row in src/bench.zig with this package's hot paths.

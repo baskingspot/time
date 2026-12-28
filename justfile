@@ -29,6 +29,11 @@ fmt:
     oxfmt README.md AGENTS.md .github
     just --fmt
 
+[doc("Run the fuzz targets once; add --fuzz=COUNT to search: just fuzz --fuzz=10000")]
+[group("test")]
+fuzz *ARGS:
+    zig build fuzz {{ ARGS }}
+
 [doc("Run benchmarks (fast by default); args pass to the binary: just bench --benchtime=250ms --filter=Placeholder")]
 [group("bench")]
 bench *ARGS:
